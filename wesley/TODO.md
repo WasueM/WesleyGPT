@@ -33,3 +33,27 @@ saved from the 2,048 window.
 **Why it might not win:** two untrained rows have to be learned from ~270K
 examples, while the text version starts from embeddings pretraining already
 tuned. That trade-off is the point of the experiment.
+
+## Images in, on the `research` branch
+
+**Question:** how should the hand-typed d12 (85M parameters in its blocks) get eyes?
+
+**Shared by every arm:** an `<|image|>` placeholder id repeated once per patch, and a forward hook
+on `transformer.wte` that swaps those positions for patch vectors, so `gpt.py` needs no edit. A
+throwaway spike (2026-12-20) confirmed text-only logits stay bit-identical, the KV cache agrees
+with the full pass, and a toy model learns which patch is lit.
+
+**Measure with** Visual Information Gain (arXiv 2611.26917): loss on the same text with the real
+image, the patches shuffled, and a blank image. A falling loss alone can be language only.
+
+**Arms, in order:**
+
+1. Frozen SigLIP 2 plus a small projector. At 158M to 323M it beat raw patches by a wide margin (2611.26917).
+2. In-fusion (2611.17334): raw patches, plus vision-only weights inside the first few blocks,
+   trained from scratch. Matched a full encoder at 0.6B and up; untested at our size.
+3. Arm 2 with its early layers also trained to imitate arm 1's frozen encoder.
+
+**Control:** raw patches through one linear layer, the Gemma 4 12B idea (2607.02770).
+
+**Why arm 2 might not win:** at 158M, a randomly initialised encoder added nothing in its first
+8B tokens, and our whole d12 run is about 1.6B.
