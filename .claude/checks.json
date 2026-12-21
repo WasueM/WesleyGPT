@@ -1,0 +1,8 @@
+{
+  "_comment": "Wesley wrote this. The 3 deselected tests already failed on the Mac on 2026-12-20: macOS does not enforce the sandbox memory limit, and the two video tests hit a missing Python module.",
+  "stop": [
+    ".venv/bin/ruff check .",
+    ".venv/bin/python -m pytest -q -m 'not slow' tests --deselect tests/test_execution.py::test_memory_limit --deselect tests/test_wesleyqwen_chat.py::test_video_without_torchcodec_is_refused_by_name --deselect tests/test_wesleyqwen_chat.py::test_video_with_torchcodec_is_allowed"
+  ],
+  "timeoutSeconds": 240
+}

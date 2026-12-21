@@ -24,6 +24,7 @@ dev = [
     "matplotlib>=3.10.8",
     "pytest>=8.0.0",
     "python-dotenv>=1.2.1",
+    "ruff>=0.17.8",
     "safetensors>=0.4",
 ]
 
@@ -78,3 +79,11 @@ conflicts = [
         { extra = "gpu" },
     ],
 ]
+
+# Only rules that mean "this code is broken" (syntax errors, undefined names). Style rules would fight upstream's
+# code. mine/ is Wesley's lesson copy, often half typed; wesley/tutorial/check.py checks that one.
+[tool.ruff]
+extend-exclude = ["mine"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
