@@ -1,5 +1,7 @@
 {
   "_comment": "Wesley wrote this. Fast checks only: no Docker, GPU or network.",
-  "stop": [".venv/bin/python -m pytest -q tests/test_research_assemble.py tests/test_tutorial_check.py tests/test_engine.py"],
+  "stop": [
+    ".venv/bin/python -m pytest -q tests/test_research_assemble.py tests/test_tutorial_check.py tests/test_engine.py tests/test_vision.py"
+  ],
   "timeoutSeconds": 120
 }

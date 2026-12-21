@@ -61,3 +61,14 @@ image, the patches shuffled, and a blank image. A falling loss alone can be lang
 **After arm 1 (Wesley's pick):** pretrain our own vision encoder (a ViT, the network type
 SigLIP 2 is), then freeze it and attach it the same way, so the only change from arm 1 is whose
 encoder it is.
+
+**Arm 1 built (2026-12-21)**, in `research/vision/`: `nanochat/vision.py` (the Projector, a 2x2
+merge plus MLP, and the hooks), `scripts/vision_features.py` (SigLIP 2 base/16 at 224px, run once,
+49 tokens per image), `scripts/vision_train.py` (stage 1 trains only the Projector; stage 2,
+`--train-llm 1`, trains the GPT too). Smoke-tested end to end on CPU with real SigLIP 2 and 40
+FineVision images. Not yet run at size. On the 3060, once his d12 base checkpoint exists:
+
+    uv pip install "transformers>=4.56"
+    python -m research.run vision scripts.vision_features --limit 50000         # ~15 GB
+    python -m research.run vision scripts.vision_train --checkpoint-dir <base>/base_checkpoints/d12 --features <base>-research/vision/vision_features/localized_narratives
+    # then stage 2: add --train-llm 1 --projector <base>-research/vision/vision_checkpoints/d12-stage1/projector.pt
