@@ -46,7 +46,7 @@ with the full pass, and a toy model learns which patch is lit.
 **Measure with** Visual Information Gain (arXiv 2611.26917): loss on the same text with the real
 image, the patches shuffled, and a blank image. A falling loss alone can be language only.
 
-**Arms, in order:**
+**Arms, in order** (2026-12-21: Wesley picked arm 1 first):
 
 1. Frozen SigLIP 2 plus a small projector. At 158M to 323M it beat raw patches by a wide margin (2611.26917).
 2. In-fusion (2611.17334): raw patches, plus vision-only weights inside the first few blocks,
@@ -57,3 +57,7 @@ image, the patches shuffled, and a blank image. A falling loss alone can be lang
 
 **Why arm 2 might not win:** at 158M, a randomly initialised encoder added nothing in its first
 8B tokens, and our whole d12 run is about 1.6B.
+
+**After arm 1 (Wesley's pick):** pretrain our own vision encoder (a ViT, the network type
+SigLIP 2 is), then freeze it and attach it the same way, so the only change from arm 1 is whose
+encoder it is.
