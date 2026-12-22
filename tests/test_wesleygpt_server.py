@@ -14,7 +14,7 @@ HI = {"messages": [{"role": "user", "content": "hi"}]}
 
 
 class FakeRuntime:
-    models = [{"id": "wesleygpt-d12-chat", "summary": "Chats", "description": "d12 SFT"}]
+    models = [{"id": "wesleygpt-d12-chat", "summary": "Chats", "description": "d12 SFT", "group": "original"}]
     aliases = {}
 
     def generate(self, req):
@@ -40,6 +40,10 @@ def test_health_needs_no_key():
 def test_models_list_carries_the_short_summary_and_the_full_description():
     model = client.get("/v1/models", headers=KEY).json()["data"][0]
     assert (model["summary"], model["description"]) == ("Chats", "d12 SFT")
+
+
+def test_models_list_carries_the_group_the_picker_files_it_under():
+    assert client.get("/v1/models", headers=KEY).json()["data"][0]["group"] == "original"
 
 
 def test_models_list_needs_a_key():
@@ -95,8 +99,8 @@ def test_malformed_json_is_400():
 
 
 class FamilyRuntime:
-    models = [{"id": "wesleygpt-d12-identity", "summary": "", "description": "identity"},
-              {"id": "wesleygpt-d12-think", "summary": "", "description": "thinks first"}]
+    models = [{"id": "wesleygpt-d12-identity", "summary": "", "description": "identity", "group": "original"},
+              {"id": "wesleygpt-d12-think", "summary": "", "description": "thinks first", "group": "original"}]
     aliases = {"wesleygpt-d12-chat": "wesleygpt-d12-identity"}
 
     def generate(self, req):

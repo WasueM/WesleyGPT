@@ -65,9 +65,26 @@ def test_the_served_model_list_carries_each_summary():
     # /v1/models reads the summary from here; dropping it made every listing a 500.
     specs = [{"id": "a", "summary": "Short", "description": "Long"}]
     rt = NanochatRuntime(specs, loader=CountingLoader())
-    assert rt.models == [{"id": "a", "summary": "Short", "description": "Long"}]
+    assert rt.models == [{"id": "a", "summary": "Short", "description": "Long", "group": "original"}]
 
 
 def test_a_spec_built_without_a_summary_lists_a_blank_one():
     # The evals and a Hugging Face release build their own specs, with no summary.
     assert NanochatRuntime(SPECS, loader=CountingLoader()).models[0]["summary"] == ""
+
+
+def test_the_served_model_list_carries_each_group():
+    specs = [{"id": "a", "description": ""}, {"id": "b", "description": "", "group": "wesley-written"}]
+    assert [m["group"] for m in NanochatRuntime(specs, loader=CountingLoader()).models] == ["original", "wesley-written"]
+
+
+def test_a_release_spec_loads_from_its_folder_under_the_base_dir(tmp_path, monkeypatch):
+    # The hand-typed model has its own 65k tokenizer, so it must not go through the
+    # shared tokenizer/ that every checkpoint spec uses.
+    import wesleygpt.release
+    from wesleygpt.runtime import load_from_base_dir
+    monkeypatch.setenv("NANOCHAT_BASE_DIR", str(tmp_path))
+    seen = []
+    monkeypatch.setattr(wesleygpt.release, "load_release", lambda path, device: seen.append(path) or ("m", "t"))
+    assert load_from_base_dir({"id": "a", "release": "Wasue/X"}, "cpu") == ("m", "t")
+    assert seen == [tmp_path / "releases" / "Wasue/X"]

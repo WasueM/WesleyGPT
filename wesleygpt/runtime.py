@@ -26,21 +26,29 @@ DEFAULT_MODELS_FILE = Path(__file__).with_name("models.json")
 
 
 MODES = {"chat", "completion"}
+# The picker's collapsible sublists: the models trained on upstream nanochat, and the
+# ones trained on the copy Wesley typed by hand (mine/).
+GROUPS = {"original", "wesley-written"}
+CHECKPOINT_KEYS = {"source", "model_tag", "step"}
 
 
 def read_model_specs(path):
     """Model specs from a models.json. Optional keys: `mode` ("chat", or "completion" for
     a base model that only continues text), `reasoning` (it thinks in <think> blocks),
-    `aliases` (old ids that still reach it)."""
+    `aliases` (old ids that still reach it), `group` (one of GROUPS, default "original").
+    A spec names either a checkpoint (source, model_tag, step) or a `release`: a Hugging
+    Face release repo id, staged under releases/ with its own tokenizer."""
     specs = json.loads(Path(path).read_text())
-    required = {"id", "summary", "description", "source", "model_tag", "step"}
     ids = {spec.get("id") for spec in specs}
     for spec in specs:
+        required = {"id", "summary", "description"} | (set() if "release" in spec else CHECKPOINT_KEYS)
         missing = required - spec.keys()
         if missing:
             raise ValueError(f"model spec {spec.get('id', spec)} in {path} is missing {sorted(missing)}")
         if spec.get("mode", "chat") not in MODES:
             raise ValueError(f"model spec {spec['id']} in {path} has mode {spec['mode']!r}, expected one of {sorted(MODES)}")
+        if spec.get("group", "original") not in GROUPS:
+            raise ValueError(f"model spec {spec['id']} in {path} has group {spec['group']!r}, expected one of {sorted(GROUPS)}")
         shadowed = ids & set(spec.get("aliases", []))
         if shadowed:
             raise ValueError(f"model spec {spec['id']} in {path} has aliases that are real model ids: {sorted(shadowed)}")
@@ -54,6 +62,10 @@ class _Loaded:
 
 def load_from_base_dir(spec, device):
     """(model, tokenizer) for a models.json spec, from NANOCHAT_BASE_DIR."""
+    if "release" in spec:
+        from nanochat.common import get_base_dir
+        from wesleygpt import release
+        return release.load_release(Path(get_base_dir()) / "releases" / spec["release"], device)
     model, tok, _ = load_model(spec["source"], device, phase="eval", model_tag=spec["model_tag"], step=spec["step"])
     return model, tok
 
@@ -69,8 +81,8 @@ class NanochatRuntime:
             raise ValueError(f"max_resident must be at least 1, got {max_resident}")
         # `loader` lets a Hugging Face release (wesleygpt.release) serve through the same path.
         self.device, self._loader, self._max_resident = torch.device(device), loader, max_resident
-        self.models = [{"id": s["id"], "summary": s.get("summary", ""), "description": s["description"]}
-                       for s in specs]
+        self.models = [{"id": s["id"], "summary": s.get("summary", ""), "description": s["description"],
+                        "group": s.get("group", "original")} for s in specs]
         self.aliases = {alias: s["id"] for s in specs for alias in s.get("aliases", [])}
         self._specs = {s["id"]: s for s in specs}
         self._loaded = OrderedDict()  # least recently used first

@@ -51,7 +51,7 @@ def create_app(runtime, api_keys, limits):
             return denied
         return {"object": "list", "data": [
             {"id": m["id"], "object": "model", "owned_by": "wesley",
-             "summary": m["summary"], "description": m["description"]}
+             "summary": m["summary"], "description": m["description"], "group": m["group"]}
             for m in runtime.models]}
 
     @app.post("/v1/chat/completions")

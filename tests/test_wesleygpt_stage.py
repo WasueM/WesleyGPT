@@ -45,3 +45,26 @@ def test_hf_download_fails_loudly_when_the_repo_lacks_a_file(tmp_path):
     from wesleygpt.stage import stage_from_hf
     with pytest.raises(SystemExit, match="model_000934.pt"):
         stage_from_hf("Wasue/x", files_for([SFT]), tmp_path, download=lambda **kw: None)
+
+
+RELEASE = {"id": "written", "description": "", "release": "Wasue/WesleyGPT-Written-Base"}
+
+
+def test_a_release_spec_adds_no_checkpoint_files():
+    assert files_for([SFT, RELEASE]) == files_for([SFT])
+
+
+def test_a_release_is_downloaded_whole_into_releases_under_its_repo_id(tmp_path):
+    from wesleygpt.release import RELEASE_FILES
+    from wesleygpt.stage import stage_releases
+    calls = []
+
+    def fake_download(**kwargs):
+        calls.append(kwargs)
+        for f in RELEASE_FILES:
+            (kwargs["local_dir"] / f).parent.mkdir(parents=True, exist_ok=True)
+            (kwargs["local_dir"] / f).write_bytes(b"x")
+
+    stage_releases([SFT, RELEASE], tmp_path, download=fake_download)
+    assert [c["repo_id"] for c in calls] == ["Wasue/WesleyGPT-Written-Base"]
+    assert calls[0]["local_dir"] == tmp_path / "releases" / "Wasue/WesleyGPT-Written-Base"
