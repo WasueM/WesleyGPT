@@ -1,0 +1,53 @@
+#!/bin/bash
+# Wesley wrote this
+# Arm 1 on the real d12, start to finish: SigLIP 2 features, stage 1, stage 2, CORE of d12 and of stage 2,
+# then image chat SFT. A finished step is skipped, so running it again after a crash carries on.
+# "test" does the same with a few hundred images and a few steps, into *-test folders, to rehearse the plumbing.
+set -euo pipefail
+export PATH=$HOME/.local/bin:$PATH PYTORCH_ALLOC_CONF=expandable_segments:True
+export NANOCHAT_BASE_DIR=$HOME/.cache/nanochat-mine
+V=$HOME/.cache/nanochat-mine-research/vision
+D12=$NANOCHAT_BASE_DIR/base_checkpoints/d12
+LIMIT=25000 SHARD=1024 S1=200 S2=600 SFT=800 CORE=-1 T=""
+if [ "${1:-real}" = test ]; then LIMIT=300 SHARD=128 S1=4 S2=4 SFT=4 CORE=20 T=-test; fi
+F=$V/vision_features$T
+TRAIN="--device-batch-size 4 --grad-accum 8"   # 32 rows of 2048 tokens per step; 8 rows at once did not fit the d12 run
+R=".venv/bin/python -u -m research.run vision"
+say() { echo "=== $(date '+%F %T') $*"; }
+cd ~/research
+mkdir -p "$V/evals$T"
+
+for c in localized_narratives "sharegpt4v(coco)" vqav2 LLaVA_Instruct_150K; do
+  [ -f "$F/$c/.done" ] && continue
+  say "features $c"
+  rm -rf "$F/$c"
+  $R scripts.vision_features --config "$c" --limit $LIMIT --shard-size $SHARD --out "$F/$c"
+  touch "$F/$c/.done"
+done
+CAPTIONS=("$F/localized_narratives" "$F/sharegpt4v(coco)")
+
+if [ ! -f "$V/vision_checkpoints/d12-stage1$T/projector.pt" ]; then
+  say "stage 1: projector only"
+  $R scripts.vision_train --checkpoint-dir "$D12" --features "${CAPTIONS[@]}" --num-iterations $S1 $TRAIN --tag d12-stage1$T
+fi
+
+if ! ls "$V/base_checkpoints/d12-vision$T"/model_*.pt >/dev/null 2>&1; then
+  say "stage 2: projector and GPT, half the rows text"
+  $R scripts.vision_train --checkpoint-dir "$D12" --features "${CAPTIONS[@]}" --train-llm 1 \
+    --projector "$V/vision_checkpoints/d12-stage1$T/projector.pt" --num-iterations $S2 $TRAIN --tag d12-vision$T
+fi
+
+core() {  # $1 name, then the command; the log is kept only when the eval finished
+  local out="$V/evals$T/core-$1.log"; [ -f "$out" ] && return
+  say "CORE $1"; shift
+  "$@" --eval core --max-per-task $CORE 2>&1 | tee "$out.part"; mv "$out.part" "$out"
+}
+core d12 bash -c 'cd ~/mine-d12/code && exec .venv/bin/python -u -m scripts.base_eval --model-tag d12 "$@"' _
+core d12-vision$T $R scripts.base_eval --model-tag d12-vision$T
+
+if ! ls "$V/chatsft_checkpoints/d12-vision$T"/model_*.pt >/dev/null 2>&1; then
+  say "chat SFT: questions about images, 3 of 4 rows text chat"
+  $R scripts.vision_train --mode chat --checkpoint-dir "$V/base_checkpoints/d12-vision$T" \
+    --features "$F/vqav2" "$F/LLaVA_Instruct_150K" --num-iterations $SFT $TRAIN --tag d12-vision$T
+fi
+say "all done"

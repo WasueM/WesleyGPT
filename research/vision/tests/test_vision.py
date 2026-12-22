@@ -4,6 +4,7 @@
 import json
 
 import numpy as np
+import pytest
 import torch
 from nanochat.vision import (
     Eyes,
@@ -16,10 +17,17 @@ from nanochat.vision import (
     to_batch,
 )
 
+from nanochat import flash_attention
 from nanochat.gpt import GPT, GPTConfig
 
 GRID, VISION_DIM, N_EMBD, BOS = 4, 8, 32, 0
 TOKENS_PER_IMAGE = (GRID // 2) ** 2
+
+
+@pytest.fixture(autouse=True)
+def cpu_attention(monkeypatch):
+    # these tensors live on the CPU, but on a CUDA machine nanochat picks Flash Attention 3, which has no CPU kernel
+    monkeypatch.setattr(flash_attention, "USE_FA3", False)
 
 
 def tiny_model():

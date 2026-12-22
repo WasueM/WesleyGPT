@@ -5,6 +5,51 @@ Ideas Wesley wants to run on WesleyGPT, each with enough context to start
 cold. Move an entry to a model card or `wesley/README.md` once it has run,
 with its result, whichever way it came out.
 
+## Roadmap, in order (Wesley, 2026-12-22)
+
+1. **Images, arm 1 on the real d12** (frozen SigLIP 2 + projector). Section below. Started 2026-12-22.
+2. **Our own SigLIP-style encoder, from scratch on the 3060:** ViT-S/16, sigmoid (SigLIP) loss,
+   Wesley's GPT blocks as the text tower, CC3M captions. Freeze it and attach it exactly like arm 1,
+   so the only change is whose encoder it is.
+3. **A d12 that sees images from the start of pretraining**, against the bolt-on d12 from step 1.
+4. **The other image arms:** in-fusion (arm 2), arm 2 distilled from arm 1 (arm 3), and the raw-patch
+   linear control. Section below.
+5. **Audio in.** Section below.
+6. **`<think>` as real special tokens.** Section below.
+
+Loose ends: a `chat_cli` path for images; identity/think/stitched sets in the vision chat mix.
+
+## Audio in (researched 2026-12-22)
+
+**Question:** how should the d12 get ears? Same seam as images: placeholder ids plus a hook on
+`wte`; clips vary in length, so packing and the feature store need per-clip token counts.
+
+**Arms, in order:**
+
+1. **A, frozen Whisper-small encoder** (MIT), stack 4 frames into 1 (12.5 tokens per second, so 30 s
+   costs 375 of 2,048), then an MLP. Falcon3-Audio (arXiv 2509.07526) got a competitive 1B model this
+   way on under 30K hours of public audio, one stage, plain projector.
+2. **C, our own ~30M Conformer**, trained with CTC on LibriSpeech, then frozen: the audio twin of
+   roadmap step 2. Qwen3-Omni's AuT (2509.17765) is the same recipe at 20M hours.
+3. **Control, encoder-free:** raw 40 ms chunks (640 samples) through one linear layer, Gemma 4 12B's
+   design (2607.02770). Probes show its first ~quarter of layers become an implicit encoder
+   (2610.24239, 2611.20954); a 12-layer model probably can't spare that. Mel-LLM (2606.10231) is the
+   spectrogram version.
+
+Optional later arm: Gemma 4 E2B's 305M USM-based Conformer encoder (Apache 2.0).
+
+**Data** (check each licence before use): LibriSpeech (CC BY 4.0; clean-100 for stage 1), People's
+Speech, Common Voice (CC0), AudioCaps and Clotho for sounds that aren't words.
+
+**Trap:** open audio models hear the words and ignore the tone (2611.11573). Train on more than
+transcripts: sound captions, questions about speaker and emotion.
+
+**Measure:** loss with the real clip vs silence vs time-shuffled frames (the audio version of VIG),
+held-out text loss for forgetting, and WER on LibriSpeech test-clean.
+
+**Cost guesses:** Whisper-small features about 20 KB per second, so clean-100 is ~7 GB and all 960 h
+~66 GB (encode on the fly for the big set); arm A stage 1 under an hour; arm C about a day to ~10% WER.
+
 ## `<think>` and `</think>` as real special tokens
 
 **Today:** the tags are plain text, 3 and 4 ordinary tokens each (`<` · `think` ·
