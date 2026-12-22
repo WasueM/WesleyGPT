@@ -5,7 +5,7 @@ FROM python:3.10-slim
 # CPU-only torch from PyTorch's index; everything else from PyPI.
 RUN pip install --no-cache-dir "torch==2.9.1+cpu" --extra-index-url https://download.pytorch.org/whl/cpu \
  && pip install --no-cache-dir "tiktoken>=0.11.0" "rustbpe>=0.1.0" "filelock>=3.19.0" "numpy>=1.26.0" \
-      "psutil>=7.1.0" "fastapi>=0.115" "uvicorn>=0.30"
+      "psutil>=7.1.0" "fastapi>=0.115" "uvicorn>=0.30" "safetensors>=0.4"
 WORKDIR /app
 COPY serve-data /app/serve-data
 COPY nanochat /app/nanochat
