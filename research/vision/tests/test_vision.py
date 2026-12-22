@@ -1,8 +1,20 @@
 # Wesley wrote this
 # Run through the overlay so nanochat is his typed copy plus vision.py:
 #     python -m research.run vision pytest -q <absolute path to this folder>
+import json
+
+import numpy as np
 import torch
-from nanochat.vision import Eyes, Projector, pack_rows, to_batch
+from nanochat.vision import (
+    Eyes,
+    FeatureStore,
+    Projector,
+    caption_doc,
+    chat_doc,
+    pack_rows,
+    text_doc,
+    to_batch,
+)
 
 from nanochat.gpt import GPT, GPTConfig
 
@@ -70,8 +82,12 @@ def test_projector_merges_each_2x2_block_of_patches_into_one_token():
     assert changed == [1]
 
 
-def test_packing_keeps_each_caption_whole_and_predicts_only_caption_tokens():
-    docs = [(0, [10, 11, 12]), (1, [20, 21]), (2, [30, 31, 32, 33])]
+def caption(i, words):
+    return caption_doc(i, words, bos_id=BOS)
+
+
+def test_packing_keeps_each_document_whole_and_predicts_only_trained_tokens():
+    docs = [caption(0, [10, 11, 12]), caption(1, [20, 21]), caption(2, [30, 31, 32, 33])]
     rows = list(pack_rows(docs, row_len=20, tokens_per_image=TOKENS_PER_IMAGE, bos_id=BOS))
     # each document is 1 BOS + 4 image slots + its caption: 8, 7, 9 tokens, so the third starts a new row
     assert [row["images"] for row in rows] == [[0, 1], [2]]
@@ -82,6 +98,41 @@ def test_packing_keeps_each_caption_whole_and_predicts_only_caption_tokens():
     assert images.tolist() == [0, 1, 2]
 
 
-def test_a_caption_longer_than_the_row_is_cut_to_fit():
-    rows = list(pack_rows([(0, list(range(1, 40)))], row_len=20, tokens_per_image=TOKENS_PER_IMAGE, bos_id=BOS))
+def test_a_document_longer_than_the_row_is_cut_to_fit():
+    rows = list(pack_rows([caption(0, list(range(1, 40)))], row_len=20, tokens_per_image=TOKENS_PER_IMAGE, bos_id=BOS))
     assert len(rows) == 1 and len(rows[0]["ids"]) == 20
+
+
+def test_plain_text_rows_have_no_image_slots_and_train_on_every_token():
+    rows = list(pack_rows([text_doc([BOS, 5, 6, 7])], row_len=6, tokens_per_image=TOKENS_PER_IMAGE, bos_id=BOS))
+    _, targets, mask, images = to_batch(rows, device="cpu")
+    assert not mask.any() and images.numel() == 0
+    assert targets[0].tolist() == [5, 6, 7, -1, -1]
+
+
+def test_a_chat_puts_the_image_at_the_start_of_the_first_user_turn_and_trains_only_answers():
+    USER_START = 50
+    ids = [BOS, USER_START, 41, 42, 51, 52, 43, 53]  # bos, user_start, question, user_end, assistant_start, answer, assistant_end
+    train = [0, 0, 0, 0, 0, 0, 1, 1]
+    rows = list(pack_rows([chat_doc(3, ids, train, USER_START)], row_len=16, tokens_per_image=TOKENS_PER_IMAGE, bos_id=BOS))
+    row = rows[0]
+    assert row["ids"][:2] == [BOS, USER_START] and row["image"][2:2 + TOKENS_PER_IMAGE] == [True] * TOKENS_PER_IMAGE
+    assert row["ids"][2 + TOKENS_PER_IMAGE:12] == [41, 42, 51, 52, 43, 53]
+    _, targets, _, images = to_batch(rows, device="cpu")
+    assert [t for t in targets[0].tolist() if t != -1] == [43, 53]
+    assert images.tolist() == [3]
+
+
+def test_feature_store_holds_out_the_last_file_of_every_folder(tmp_path):
+    for name, sizes in (("narratives", (3, 2)), ("vqa", (2, 1))):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "info.json").write_text(json.dumps({"grid": GRID, "vision_dim": VISION_DIM}))
+        np.save(folder / "blank.npy", np.zeros((1, GRID * GRID, VISION_DIM), np.float16))
+        for shard, n in enumerate(sizes):
+            np.save(folder / f"feats_{shard:05d}.npy", np.full((n, GRID * GRID, VISION_DIM), shard, np.float16))
+            (folder / f"texts_{shard:05d}.json").write_text(json.dumps([[{"user": "q", "assistant": f"{name}{shard}"}]] * n))
+    store = FeatureStore([tmp_path / "narratives", tmp_path / "vqa"])
+    assert len(store.train) == 5 and len(store.val) == 3
+    assert {store.texts[i][0]["assistant"] for i in store.val} == {"narratives1", "vqa1"}
+    assert store.gather(torch.tensor(store.val[:1]), "cpu").shape == (1, GRID * GRID, VISION_DIM)

@@ -9,8 +9,12 @@ Text-only calls never touch the hooks, so a text-only forward is bit-identical t
 Arm A of wesley/TODO.md: the image vectors come from a frozen SigLIP 2 (computed once by
 scripts/vision_features.py), and the Projector below is the only new part that trains.
 """
+import glob
+import json
+import os
 from contextlib import contextmanager
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -89,60 +93,123 @@ class Eyes(nn.Module):
         return out.masked_fill(mask, 0)
 
 
-def pack_rows(docs, row_len, tokens_per_image, bos_id):
-    """Pack (image_index, caption_ids) documents into rows of exactly row_len ids.
+# --- documents: what one image (or none) plus its text looks like before packing ---
+# A doc is a dict: ids, train (which ids are graded as the next-token target), image_index
+# (None for plain text) and image_at (where the image slots go in ids).
 
-    A document is BOS, then tokens_per_image image slots, then its caption. Documents are never
-    split; one that does not fit starts the next row, and a caption too long for a whole row is cut.
-    The image slots and the padding hold bos_id, which the hooks make inert under an image.
+
+def caption_doc(image_index, caption_ids, bos_id):
+    return {"ids": [bos_id] + caption_ids, "train": [False] + [True] * len(caption_ids), "image_index": image_index, "image_at": 1}
+
+
+def chat_doc(image_index, ids, train, user_start_id):
+    """A conversation rendered by tokenizer.render_conversation; the image opens the first user turn."""
+    return {"ids": ids, "train": [bool(t) for t in train], "image_index": image_index, "image_at": ids.index(user_start_id) + 1}
+
+
+def text_doc(ids, train=None):
+    """Plain text (BOS first) or a text-only conversation, so the model keeps practising English."""
+    return {"ids": ids, "train": [False] + [True] * (len(ids) - 1) if train is None else [bool(t) for t in train], "image_index": None, "image_at": 0}
+
+
+def pack_rows(docs, row_len, tokens_per_image, bos_id):
+    """Pack docs into rows of exactly row_len ids, inserting tokens_per_image image slots per image.
+
+    Documents are never split; one that does not fit starts the next row, and one too long for a
+    whole row is cut. The image slots and the padding hold bos_id, which the hooks make inert.
     """
-    max_caption = row_len - 1 - tokens_per_image
-    assert max_caption > 0, f"row_len {row_len} leaves no room for a caption after {tokens_per_image} image tokens"
     row = _empty_row()
-    for image_index, caption in docs:
-        caption = caption[:max_caption]
-        size = 1 + tokens_per_image + len(caption)
-        if len(row["ids"]) + size > row_len:
+    for doc in docs:
+        ids, train, at = doc["ids"], doc["train"], doc["image_at"]
+        image = [False] * len(ids)
+        if doc["image_index"] is not None:
+            assert at + tokens_per_image < row_len, f"row_len {row_len} has no room after {tokens_per_image} image slots at {at}"
+            ids = ids[:at] + [bos_id] * tokens_per_image + ids[at:]
+            train = train[:at] + [False] * tokens_per_image + train[at:]
+            image = image[:at] + [True] * tokens_per_image + image[at:]
+        ids, train, image = ids[:row_len], train[:row_len], image[:row_len]
+        if len(row["ids"]) + len(ids) > row_len:
             yield _pad(row, row_len, bos_id)
             row = _empty_row()
-        row["ids"] += [bos_id] * (1 + tokens_per_image) + caption
-        row["image"] += [False] + [True] * tokens_per_image + [False] * len(caption)
-        row["text"] += [False] * (1 + tokens_per_image) + [True] * len(caption)
-        row["images"].append(image_index)
-    if row["images"]:
+        row["ids"] += ids
+        row["train"] += train
+        row["image"] += image
+        if doc["image_index"] is not None:
+            row["images"].append(doc["image_index"])
+    if row["ids"]:
         yield _pad(row, row_len, bos_id)
 
 
 def _empty_row():
-    return {"ids": [], "image": [], "text": [], "images": []}
+    return {"ids": [], "image": [], "train": [], "images": []}
 
 
 def _pad(row, row_len, bos_id):
     missing = row_len - len(row["ids"])
     row["ids"] += [bos_id] * missing
     row["image"] += [False] * missing
-    row["text"] += [False] * missing
+    row["train"] += [False] * missing
     return row
 
 
 def to_batch(rows, device):
-    """Rows from pack_rows -> (idx, targets, image_mask, image_indices); only caption tokens are targets."""
+    """Rows from pack_rows -> (idx, targets, image_mask, image_indices); untrained targets are -1."""
     ids = torch.tensor([row["ids"] for row in rows], device=device)
-    text = torch.tensor([row["text"] for row in rows], device=device)
+    train = torch.tensor([row["train"] for row in rows], device=device)
     image = torch.tensor([row["image"] for row in rows], device=device)
-    targets = torch.where(text[:, 1:], ids[:, 1:], -1)
-    images = torch.tensor([i for row in rows for i in row["images"]], device=device)
+    targets = torch.where(train[:, 1:], ids[:, 1:], -1)
+    images = torch.tensor([i for row in rows for i in row["images"]], device=device, dtype=torch.long)
     return ids[:, :-1], targets, image[:, :-1], images
 
 
+class FeatureStore:
+    """Every image written by scripts/vision_features.py in one or more folders, memory-mapped.
+
+    The last file of each folder is held out, so every source is in the evaluation.
+    texts[i] is image i's list of {"user", "assistant"} turns.
+    """
+
+    def __init__(self, folders):
+        self.feats, self.where, self.texts, self.train, self.val = [], [], [], [], []
+        infos = []
+        for folder in folders:
+            with open(os.path.join(folder, "info.json")) as f:
+                infos.append(json.load(f))
+            shards = sorted(glob.glob(os.path.join(folder, "feats_*.npy")))
+            assert len(shards) >= 2, f"need at least 2 feature files in {folder} (the last is held out), found {len(shards)}"
+            for n, path in enumerate(shards):
+                feats = np.load(path, mmap_mode="r")
+                with open(path.replace("feats_", "texts_").replace(".npy", ".json")) as f:
+                    texts = json.load(f)
+                assert len(texts) == len(feats), f"{path}: {len(feats)} images but {len(texts)} texts"
+                first = len(self.where)
+                self.where += [(len(self.feats), r) for r in range(len(feats))]
+                (self.val if n == len(shards) - 1 else self.train).extend(range(first, len(self.where)))
+                self.feats.append(feats)
+                self.texts += texts
+        shapes = {(info["grid"], info["vision_dim"]) for info in infos}
+        assert len(shapes) == 1, f"feature folders disagree on (grid, vision_dim): {shapes}"
+        (self.grid, self.vision_dim), = shapes
+        self.blank = torch.from_numpy(np.load(os.path.join(folders[0], "blank.npy")))
+
+    def gather(self, images, device):
+        return torch.from_numpy(np.stack([self.feats[self.where[i][0]][self.where[i][1]] for i in images.tolist()])).to(device)
+
+
+# --- training and measuring ---
+
+
 def caption_loss(model, eyes, idx, targets, image_mask, features):
+    """Loss on the graded tokens; works for rows with or without images."""
+    if not image_mask.any():
+        return model(idx, targets)
     with eyes.seeing(image_mask, features):
         return model(idx, targets)
 
 
 @torch.no_grad()
 def visual_losses(model, eyes, idx, targets, image_mask, features, blank):
-    """Caption loss with the real images, with their patches shuffled, and with a blank image.
+    """Loss on the graded tokens with the real images, with their patches shuffled, and with a blank image.
 
     blank - real is how much the image tells the model (Visual Information Gain, arXiv 2611.26917).
     shuffled - real is how much of that comes from where things are. Our shuffle happens after the
@@ -152,24 +219,23 @@ def visual_losses(model, eyes, idx, targets, image_mask, features, blank):
     return {
         "real": caption_loss(model, eyes, idx, targets, image_mask, features).item(),
         "shuffled": caption_loss(model, eyes, idx, targets, image_mask, features[:, shuffle]).item(),
-        "blank": caption_loss(model, eyes, idx, targets, image_mask, blank.expand_as(features)).item(),
+        "blank": caption_loss(model, eyes, idx, targets, image_mask, blank.to(features.device).expand_as(features)).item(),
     }
 
 
 @torch.no_grad()
-def describe(model, eyes, features, bos_id, max_tokens=40):
-    """Greedy caption for one image (features is (1, patches, dim)). Recomputes the whole
-    sequence each step, which is slow but needs no KV-cache plumbing.
-    shortcut: no KV cache, switch to Engine-style prefill once we generate more than a few captions."""
+def describe(model, eyes, features, prompt, image_at, bos_id, stop_ids, max_tokens=40):
+    """Greedy answer for one image (features is (1, patches, dim)) after the prompt ids, with the
+    image slots inserted at image_at. Recomputes the whole sequence each step.
+    shortcut: no KV cache, switch to Engine-style prefill once we generate more than a few answers."""
     device = features.device
-    ids = [bos_id] * (1 + eyes.tokens_per_image)
-    mask = [False] + [True] * eyes.tokens_per_image
+    ids = prompt[:image_at] + [bos_id] * eyes.tokens_per_image + prompt[image_at:]
+    mask = [False] * image_at + [True] * eyes.tokens_per_image + [False] * (len(prompt) - image_at)
     out = []
     for _ in range(max_tokens):
-        idx = torch.tensor([ids], device=device)
         with eyes.seeing(torch.tensor([mask], device=device), features):
-            token = model(idx)[0, -1].argmax().item()
-        if token == bos_id:
+            token = model(torch.tensor([ids], device=device))[0, -1].argmax().item()
+        if token in stop_ids:
             break
         out.append(token)
         ids.append(token)

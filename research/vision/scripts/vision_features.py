@@ -7,7 +7,7 @@ The encoder never trains in arm A, so running it once here instead of every step
 half the training compute. Parquet row groups stream from the Hugging Face hub, so nothing is
 downloaded whole. Writes <base>/vision_features/<config>/:
     feats_00000.npy      (images, patches, dim) float16, one file per --shard-size images
-    captions_00000.json  the caption of each image in that file
+    texts_00000.json     each image's conversation, a list of {"user", "assistant"} turns
     blank.npy            a uniform grey image, the "no information" input for the VIG test
     info.json            encoder, grid and vision_dim, which vision_train reads
 50,000 images at 224px take about 15 GB.
@@ -30,7 +30,7 @@ from nanochat.common import autodetect_device_type, get_base_dir
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--dataset", default="HuggingFaceM4/FineVision")
-parser.add_argument("--config", default="localized_narratives", help="FineVision subset; localized_narratives is CC BY 4.0 dense descriptions")
+parser.add_argument("--config", default="localized_narratives", help="FineVision subset: captions such as localized_narratives or sharegpt4v(coco), conversations such as vqav2 or LLaVA_Instruct_150K")
 parser.add_argument("--encoder", default="google/siglip2-base-patch16-224")
 parser.add_argument("--limit", type=int, default=50_000, help="images to encode")
 parser.add_argument("--shard-size", type=int, default=1024, help="images per file; the last file is held out for evaluation")
@@ -58,7 +58,7 @@ def encode(images):
 
 
 def rows():
-    """(PIL image, caption) for each single-image row of the subset, streamed one row group at a time."""
+    """(PIL image, turns) for each single-image row of the subset, streamed one row group at a time."""
     fs = HfFileSystem()
     files = sorted(f for f in HfApi().list_repo_files(args.dataset, repo_type="dataset") if f.startswith(f"{args.config}/") and f.endswith(".parquet"))
     assert files, f"no parquet files under {args.dataset}/{args.config}"
@@ -67,7 +67,7 @@ def rows():
         for group in range(parquet.num_row_groups):
             for row in parquet.read_row_group(group, columns=["images", "texts"]).to_pylist():
                 if len(row["images"]) == 1 and row["texts"]:
-                    yield Image.open(io.BytesIO(row["images"][0]["bytes"])).convert("RGB"), row["texts"][0]["assistant"].strip()
+                    yield Image.open(io.BytesIO(row["images"][0]["bytes"])).convert("RGB"), row["texts"]
 
 
 blank = encode([Image.new("RGB", (224, 224), (128, 128, 128))])
@@ -79,24 +79,24 @@ with open(os.path.join(out_dir, "info.json"), "w") as f:
     json.dump({"encoder": args.encoder, "dataset": args.dataset, "config": args.config, "grid": grid, "vision_dim": int(vision_dim)}, f, indent=2)
 
 # shortcut: no resume, a crash re-encodes from the start; add one if 50k images ever takes more than a few minutes of real loss
-shard, feats, captions, batch, done = 0, [], [], [], 0
+shard, feats, texts, batch, done = 0, [], [], [], 0
 
 
 def flush_batch():
     feats.append(encode([image for image, _ in batch]))
-    captions.extend(caption for _, caption in batch)
+    texts.extend(turns for _, turns in batch)
     batch.clear()
 
 
 def flush_shard():
     global shard
     np.save(os.path.join(out_dir, f"feats_{shard:05d}.npy"), np.concatenate(feats))
-    with open(os.path.join(out_dir, f"captions_{shard:05d}.json"), "w") as f:
-        json.dump(captions, f)
-    print(f"shard {shard}: {len(captions)} images, {done}/{args.limit} total", flush=True)
+    with open(os.path.join(out_dir, f"texts_{shard:05d}.json"), "w") as f:
+        json.dump(texts, f)
+    print(f"shard {shard}: {len(texts)} images, {done}/{args.limit} total", flush=True)
     shard += 1
     feats.clear()
-    captions.clear()
+    texts.clear()
 
 
 for pair in rows():
@@ -104,12 +104,12 @@ for pair in rows():
     done += 1
     if len(batch) == args.batch_size or done == args.limit:
         flush_batch()
-    if len(captions) >= args.shard_size or (done == args.limit and captions):
+    if len(texts) >= args.shard_size or (done == args.limit and texts):
         flush_shard()
     if done == args.limit:
         break
 if batch:
     flush_batch()
-if captions:
+if texts:
     flush_shard()
 print(f"wrote {done} images of {grid}x{grid} patches x {vision_dim} to {out_dir}")

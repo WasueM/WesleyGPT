@@ -1,45 +1,58 @@
 # Wesley wrote this
-"""Teach a text-pretrained GPT to read frozen SigLIP 2 features (arm A of wesley/TODO.md).
+"""Teach a text-pretrained GPT to use frozen SigLIP 2 features (arm A of wesley/TODO.md).
 
-    python -m research.run vision scripts.vision_train \\
-        --checkpoint-dir <base>/base_checkpoints/d12 --features <base>/vision_features/localized_narratives
+The order, each step starting from the last one's output:
 
-Stage 1 (default): the GPT is frozen and only the Projector trains, so the GPT keeps every bit of
-its text skill and the Projector learns to speak its language.
-Stage 2 (--train-llm): the GPT trains as well, with its own optimizer at --llm-lr-scale of its
-pretraining rates; start it from a stage 1 projector with --projector.
+  1. stage 1, captions, GPT frozen: only the Projector learns, so English cannot change.
+       --mode caption --checkpoint-dir <base>/base_checkpoints/d12 --features <narratives> <sharegpt4v>
+  2. stage 2, captions + plain text, GPT learning:
+       --mode caption --train-llm 1 --projector <stage 1>/projector.pt ...
+     saves to base_checkpoints/<tag>, so scripts.base_eval --model-tag <tag> can compare CORE with d12.
+  3. SFT, image conversations + the usual chat mixture: becomes the assistant, with eyes.
+       --mode chat --checkpoint-dir <base>/base_checkpoints/<stage 2 tag> --features <vqav2> <llava>
+     saves to chatsft_checkpoints/<tag>.
 
-Every --eval-every steps it prints the held-out caption loss with real, shuffled and blank images
-(blank - real is the Visual Information Gain) and a greedy caption for two held-out images.
+Every row of a batch is either image rows or text rows; --text-fraction sets the share of text
+rows (default 0 in stage 1, where text rows could teach a frozen GPT nothing, 0.6 in stage 2,
+0.7 in SFT). Every --eval-every steps it prints, on held-out data:
+  - the text loss, which must not rise much above the starting value (the forgetting check),
+  - the graded loss with real, shuffled and blank images (blank - real is the Visual Information Gain),
+  - the model's answer for two held-out images.
 """
 import argparse
-import glob
 import json
 import os
 import random
 import time
 
-import numpy as np
 import torch
 from nanochat.vision import (
     Eyes,
+    FeatureStore,
+    caption_doc,
     caption_loss,
+    chat_doc,
     describe,
     pack_rows,
+    text_doc,
     to_batch,
     visual_losses,
 )
 
 from nanochat.checkpoint_manager import build_model, find_last_step, save_checkpoint
 from nanochat.common import autodetect_device_type, compute_init, get_base_dir, print0
+from nanochat.dataset import parquets_iter_batched
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--checkpoint-dir", required=True, help="a base_checkpoints/<tag> folder of a text model")
+parser.add_argument("--mode", choices=["caption", "chat"], default="caption")
+parser.add_argument("--checkpoint-dir", required=True, help="the GPT to start from: base_checkpoints/<tag>")
 parser.add_argument("--step", type=int, default=-1, help="checkpoint step (-1 = last)")
-parser.add_argument("--features", required=True, help="folder written by scripts.vision_features")
-parser.add_argument("--projector", default="", help="start from this projector.pt (for stage 2)")
-parser.add_argument("--train-llm", type=int, default=0, help="0 = stage 1 (projector only), 1 = stage 2")
-parser.add_argument("--llm-lr-scale", type=float, default=0.1, help="stage 2: GPT learning rates as a fraction of pretraining's")
+parser.add_argument("--features", nargs="+", required=True, help="folders written by scripts.vision_features")
+parser.add_argument("--projector", default="", help="projector.pt to start from (default: the one in --checkpoint-dir, if any)")
+parser.add_argument("--train-llm", type=int, default=0, help="caption mode: 0 = stage 1 (projector only), 1 = stage 2. Chat mode always trains the GPT")
+parser.add_argument("--text-fraction", type=float, default=-1, help="share of rows that are text only (-1 = 0 / 0.6 / 0.7 for stage 1 / stage 2 / chat)")
+parser.add_argument("--text-tasks", default="smoltalk,mmlu,gsm8k", help="chat mode: the text conversations mixed in")
+parser.add_argument("--llm-lr-scale", type=float, default=-1, help="GPT learning rates as a fraction of pretraining's (-1 = 0.1 for stage 2, 0.8 for chat, as chat_sft)")
 parser.add_argument("--lr", type=float, default=1e-3, help="projector learning rate")
 parser.add_argument("--num-iterations", type=int, default=200)
 parser.add_argument("--warmup-ratio", type=float, default=0.05)
@@ -47,67 +60,117 @@ parser.add_argument("--seq-len", type=int, default=-1, help="-1 = the GPT's own 
 parser.add_argument("--device-batch-size", type=int, default=8, help="rows per forward pass; lower it if memory runs out")
 parser.add_argument("--grad-accum", type=int, default=4, help="forward passes per optimizer step")
 parser.add_argument("--eval-every", type=int, default=50)
-parser.add_argument("--eval-rows", type=int, default=16, help="held-out rows per evaluation")
+parser.add_argument("--eval-rows", type=int, default=16, help="held-out rows per evaluation, for images and for text")
 parser.add_argument("--device-type", default="", help="cuda|cpu|mps (empty = autodetect)")
 parser.add_argument("--tag", default="", help="output folder name (default: base tag + stage)")
 args = parser.parse_args()
+
+chat = args.mode == "chat"
+train_llm = chat or bool(args.train_llm)
+text_fraction = args.text_fraction if args.text_fraction >= 0 else (0.7 if chat else 0.6 if train_llm else 0.0)
+llm_lr_scale = args.llm_lr_scale if args.llm_lr_scale >= 0 else (0.8 if chat else 0.1)
+stage = "sft" if chat else f"stage{2 if train_llm else 1}"
 
 device_type = autodetect_device_type() if args.device_type == "" else args.device_type
 _, _, _, _, device = compute_init(device_type)
 step = find_last_step(args.checkpoint_dir) if args.step < 0 else args.step
 model, tokenizer, meta = build_model(args.checkpoint_dir, step, device, phase="train")
 bos = tokenizer.get_bos_token_id()
+user_start, assistant_end = tokenizer.encode_special("<|user_start|>"), tokenizer.encode_special("<|assistant_end|>")
 seq_len = model.config.sequence_len if args.seq_len < 0 else args.seq_len
 
-with open(os.path.join(args.features, "info.json")) as f:
-    info = json.load(f)
-eyes = Eyes(model, info["vision_dim"], info["grid"]).to(device)
-if args.projector:
-    eyes.load_state_dict(torch.load(args.projector, map_location=device))
-blank = torch.from_numpy(np.load(os.path.join(args.features, "blank.npy"))).to(device)
-
-# --- data: memory-mapped features, captions tokenized once; the last file is held out ---
-shards = sorted(glob.glob(os.path.join(args.features, "feats_*.npy")))
-assert len(shards) >= 2, f"need at least 2 feature files in {args.features} (the last is held out), found {len(shards)}"
-feats = [np.load(path, mmap_mode="r") for path in shards]
-where, captions = [], []
-for s, path in enumerate(shards):
-    with open(path.replace("feats_", "captions_").replace(".npy", ".json")) as f:
-        texts = json.load(f)
-    assert len(texts) == len(feats[s]), f"{path}: {len(feats[s])} images but {len(texts)} captions"
-    where += [(s, r) for r in range(len(texts))]
-    captions += texts
-tokens = tokenizer.encode(captions)
-val_start = len(where) - len(feats[-1])
+store = FeatureStore(args.features)
+eyes = Eyes(model, store.vision_dim, store.grid).to(device)
+projector = args.projector or os.path.join(args.checkpoint_dir, "projector.pt")
+if os.path.exists(projector):
+    eyes.load_state_dict(torch.load(projector, map_location=device))
+    print0(f"projector from {projector}")
+else:
+    assert not args.projector, f"--projector {args.projector} does not exist"
+    assert not train_llm, "stage 2 and chat start from a trained projector: run stage 1 first and pass --projector"
+tpi = eyes.tokens_per_image
 
 
-def gather(images):
-    return torch.from_numpy(np.stack([feats[where[i][0]][where[i][1]] for i in images.tolist()])).to(device)
+# --- image documents ---
+def as_conversation(turns):
+    messages = []
+    for turn in turns:
+        messages += [{"role": "user", "content": turn["user"]}, {"role": "assistant", "content": turn["assistant"]}]
+    return {"messages": messages}
 
 
-def training_rows():
-    order = list(range(val_start))
+if chat:
+    image_docs = {}
+    for i in store.train + store.val:
+        ids, mask = tokenizer.render_conversation(as_conversation(store.texts[i]), max_tokens=seq_len)
+        image_docs[i] = chat_doc(i, ids, mask, user_start)
+else:
+    indices = store.train + store.val
+    captions = tokenizer.encode([store.texts[i][0]["assistant"].strip() for i in indices])
+    image_docs = {i: caption_doc(i, ids, bos) for i, ids in zip(indices, captions)}
+
+
+def image_rows():
+    order = list(store.train)
     for epoch in range(10**9):
         random.Random(epoch).shuffle(order)
-        yield from pack_rows(((i, tokens[i]) for i in order), seq_len + 1, eyes.tokens_per_image, bos)
+        yield from pack_rows((image_docs[i] for i in order), seq_len + 1, tpi, bos)
 
 
-rows = training_rows()
-val_rows = list(pack_rows(((i, tokens[i]) for i in range(val_start, len(where))), seq_len + 1, eyes.tokens_per_image, bos))[:args.eval_rows]
-docs_per_epoch_tokens = sum(1 + eyes.tokens_per_image + min(len(tokens[i]), seq_len - eyes.tokens_per_image) for i in range(val_start))
+# --- text documents: plain pretraining text for captions, the chat_sft mixture for chat ---
+if chat:
+    from tasks.common import TaskMixture
+    from tasks.gsm8k import GSM8K
+    from tasks.mmlu import MMLU
+    from tasks.smoltalk import SmolTalk
+    TASKS = {
+        "smoltalk": lambda split: SmolTalk(split=split),
+        "mmlu": lambda split: MMLU(subset="all", split="auxiliary_train" if split == "train" else "test", stop=None if split == "train" else 5200),
+        "gsm8k": lambda split: GSM8K(subset="main", split=split, stop=None if split == "train" else 420),
+    }
+    names = args.text_tasks.split(",")
+    unknown = set(names) - set(TASKS)
+    assert not unknown, f"unknown --text-tasks {sorted(unknown)}; choose from {sorted(TASKS)}"
+    text_sets = {split: TaskMixture([TASKS[name](split) for name in names]) for split in ("train", "test")}
+
+    def text_docs(split):
+        dataset = text_sets["train" if split == "train" else "test"]
+        for _ in range(10**9 if split == "train" else 1):
+            for i in range(len(dataset)):
+                yield text_doc(*tokenizer.render_conversation(dataset[i], max_tokens=seq_len))
+else:
+    def text_docs(split):
+        for _ in range(10**9 if split == "train" else 1):
+            for texts in parquets_iter_batched(split):
+                yield from (text_doc(ids) for ids in tokenizer.encode(texts, prepend=bos))
+
+
+def text_rows(split):
+    return pack_rows(text_docs(split), seq_len + 1, tpi, bos)
+
+
+def take(rows, n):
+    return [row for _, row in zip(range(n), rows)]
+
+
+val_image_rows = take(pack_rows((image_docs[i] for i in store.val), seq_len + 1, tpi, bos), args.eval_rows)
+val_text_rows = take(text_rows("val"), args.eval_rows)
+n_text = round(text_fraction * args.device_batch_size)
+assert n_text < args.device_batch_size, f"--text-fraction {text_fraction} leaves no image rows in a batch of {args.device_batch_size}"
+image_stream = image_rows()
+text_stream = text_rows("train") if n_text else None
 tokens_per_step = args.device_batch_size * args.grad_accum * seq_len
-print0(f"{val_start} training images, {len(where) - val_start} held out; {tokens_per_step:,} tokens per step; "
-       f"{args.num_iterations} steps is about {args.num_iterations * tokens_per_step / docs_per_epoch_tokens:.1f} epochs")
+print0(f"{stage}: {len(store.train)} training images, {len(store.val)} held out; {n_text} of {args.device_batch_size} rows per batch are text; {tokens_per_step:,} tokens per step")
 
 # --- optimizers ---
-model.requires_grad_(bool(args.train_llm))
+model.requires_grad_(train_llm)
 optimizers = [torch.optim.AdamW(eyes.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.0)]
 for group in optimizers[0].param_groups:
     group["initial_lr"] = group["lr"]
-if args.train_llm:
+if train_llm:
     llm_optimizer = model.setup_optimizer()
     for group in llm_optimizer.param_groups:
-        group["initial_lr"] *= args.llm_lr_scale
+        group["initial_lr"] *= llm_lr_scale
     optimizers.append(llm_optimizer)
 
 
@@ -116,20 +179,38 @@ def lr_multiplier(it):
     return (it + 1) / warmup if it < warmup else 1 - (it - warmup) / max(1, args.num_iterations - warmup)
 
 
+def per_batch(rows, measure):
+    batches = [to_batch(rows[i:i + args.device_batch_size], device) for i in range(0, len(rows), args.device_batch_size)]
+    return [measure(*batch) for batch in batches]
+
+
+def prompt_for(i):
+    if not chat:
+        return [bos], 1
+    ids, _ = tokenizer.render_conversation(as_conversation([{**store.texts[i][0], "assistant": ""}]))
+    ids = ids[:-1]  # drop <|assistant_end|>: the model writes the answer from <|assistant_start|>
+    return ids, ids.index(user_start) + 1
+
+
+first_text_loss = None
+
+
+@torch.no_grad()
 def evaluate(it):
+    global first_text_loss
     model.eval()
-    totals = {"real": 0.0, "shuffled": 0.0, "blank": 0.0}
-    for i in range(0, len(val_rows), args.device_batch_size):
-        idx, targets, mask, images = to_batch(val_rows[i:i + args.device_batch_size], device)
-        for name, loss in visual_losses(model, eyes, idx, targets, mask, gather(images), blank).items():
-            totals[name] += loss
-    n = -(-len(val_rows) // args.device_batch_size)
-    real, shuffled, empty = (totals[k] / n for k in ("real", "shuffled", "blank"))
-    print0(f"step {it:05d} | held-out loss real {real:.4f} shuffled {shuffled:.4f} blank {empty:.4f} | "
-           f"VIG {empty - real:+.4f} nats/token, from layout {shuffled - real:+.4f}")
-    for i in (val_start, len(where) - 1):
-        said = tokenizer.decode(describe(model, eyes, gather(torch.tensor([i])), bos))
-        print0(f"    image {i}: model says {said!r}\n    {' ' * len(str(i))}        truth {captions[i][:120]!r}")
+    texts = per_batch(val_text_rows, lambda idx, targets, mask, images: model(idx, targets).item())
+    text = sum(texts) / len(texts)
+    first_text_loss = first_text_loss or text
+    losses = per_batch(val_image_rows, lambda idx, targets, mask, images: visual_losses(model, eyes, idx, targets, mask, store.gather(images, device), store.blank))
+    real, shuffled, empty = (sum(loss[k] for loss in losses) / len(losses) for k in ("real", "shuffled", "blank"))
+    print0(f"step {it:05d} | held-out text loss {text:.4f} ({100 * (text / first_text_loss - 1):+.2f}% vs start) | "
+           f"image loss real {real:.4f} shuffled {shuffled:.4f} blank {empty:.4f} | VIG {empty - real:+.4f}, from layout {shuffled - real:+.4f}")
+    for i in store.val[:1] + store.val[-1:]:
+        prompt, at = prompt_for(i)
+        said = tokenizer.decode(describe(model, eyes, store.gather(torch.tensor([i]), device), prompt, at, bos, {bos, assistant_end}))
+        asked = f"asked {store.texts[i][0]['user'][:80]!r}, " if chat else ""
+        print0(f"    image {i}: {asked}model says {said[:160]!r}\n        truth {store.texts[i][0]['assistant'][:160]!r}")
     model.train()
 
 
@@ -138,8 +219,9 @@ for it in range(args.num_iterations):
     if it % args.eval_every == 0:
         evaluate(it)
     for _ in range(args.grad_accum):
-        idx, targets, mask, images = to_batch([next(rows) for _ in range(args.device_batch_size)], device)
-        loss = caption_loss(model, eyes, idx, targets, mask, gather(images))
+        rows = [next(text_stream) for _ in range(n_text)] + [next(image_stream) for _ in range(args.device_batch_size - n_text)]
+        idx, targets, mask, images = to_batch(rows, device)
+        loss = caption_loss(model, eyes, idx, targets, mask, store.gather(images, device))
         (loss / args.grad_accum).backward()
     for optimizer in optimizers:
         for group in optimizer.param_groups:
@@ -152,12 +234,13 @@ for it in range(args.num_iterations):
         print0(f"step {it:05d} | loss {loss.item():.4f} | {(it + 1) * tokens_per_step / elapsed:,.0f} tok/s | {elapsed / 60:.1f} min")
 evaluate(args.num_iterations)
 
-tag = args.tag or f"{os.path.basename(os.path.normpath(args.checkpoint_dir))}-stage{2 if args.train_llm else 1}"
-out_dir = os.path.join(get_base_dir(), "vision_checkpoints", tag)
+tag = args.tag or f"{os.path.basename(os.path.normpath(args.checkpoint_dir))}-{stage}"
+folder = {"stage1": "vision_checkpoints", "stage2": "base_checkpoints", "sft": "chatsft_checkpoints"}[stage]
+out_dir = os.path.join(get_base_dir(), folder, tag)
+if train_llm:
+    save_checkpoint(out_dir, args.num_iterations, model.state_dict(), None, meta)
 os.makedirs(out_dir, exist_ok=True)
 torch.save(eyes.state_dict(), os.path.join(out_dir, "projector.pt"))
 with open(os.path.join(out_dir, "vision.json"), "w") as f:
-    json.dump({**info, "base_checkpoint": os.path.abspath(args.checkpoint_dir), "base_step": step, **vars(args)}, f, indent=2)
-if args.train_llm:
-    save_checkpoint(out_dir, args.num_iterations, model.state_dict(), None, meta)
+    json.dump({"grid": store.grid, "vision_dim": store.vision_dim, "base_checkpoint": os.path.abspath(args.checkpoint_dir), "base_step": step, **vars(args)}, f, indent=2)
 print0(f"saved to {out_dir}")

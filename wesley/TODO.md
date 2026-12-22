@@ -63,12 +63,27 @@ SigLIP 2 is), then freeze it and attach it the same way, so the only change from
 encoder it is.
 
 **Arm 1 built (2026-12-21)**, in `research/vision/`: `nanochat/vision.py` (the Projector, a 2x2
-merge plus MLP, and the hooks), `scripts/vision_features.py` (SigLIP 2 base/16 at 224px, run once,
-49 tokens per image), `scripts/vision_train.py` (stage 1 trains only the Projector; stage 2,
-`--train-llm 1`, trains the GPT too). Smoke-tested end to end on CPU with real SigLIP 2 and 40
-FineVision images. Not yet run at size. On the 3060, once his d12 base checkpoint exists:
+merge plus MLP, the hooks, and packing of image, text and chat documents), `scripts/vision_features.py`
+(SigLIP 2 base/16 at 224px, run once, 49 tokens per image) and `scripts/vision_train.py`.
+
+**Order (Wesley, 2026-12-21): vision before SFT, so the model becomes an assistant once, with eyes.**
+Forgetting guards: stage 1 cannot change English (GPT frozen); stage 2 and SFT mix text rows into
+every batch (60% / 70%) at low learning rates, and print held-out text loss against its starting
+value at every evaluation. Afterwards, compare `scripts.base_eval` CORE of stage 2 against d12; if
+text got more than about 1-2% worse, raise `--text-fraction`.
+
+Smoke-tested on CPU (2026-12-21) with real SigLIP 2 on 40 images each of localized_narratives,
+sharegpt4v(coco) and vqav2: all three steps ran, stage 1 left text loss at +0.00%, base_eval read
+the stage 2 checkpoint. Not yet run at size. On the 3060, once the d12 base checkpoint exists
+(`<base>` is its NANOCHAT_BASE_DIR, `<v>` is `<base>-research/vision`):
 
     uv pip install "transformers>=4.56"
-    python -m research.run vision scripts.vision_features --limit 50000         # ~15 GB
-    python -m research.run vision scripts.vision_train --checkpoint-dir <base>/base_checkpoints/d12 --features <base>-research/vision/vision_features/localized_narratives
-    # then stage 2: add --train-llm 1 --projector <base>-research/vision/vision_checkpoints/d12-stage1/projector.pt
+    R="python -m research.run vision"
+    for c in localized_narratives "sharegpt4v(coco)" vqav2 LLaVA_Instruct_150K; do $R scripts.vision_features --config "$c" --limit 25000; done   # ~30 GB
+    $R scripts.vision_train --checkpoint-dir <base>/base_checkpoints/d12 --features <v>/vision_features/localized_narratives "<v>/vision_features/sharegpt4v(coco)" --tag d12-stage1
+    $R scripts.vision_train --checkpoint-dir <base>/base_checkpoints/d12 --features (same two) --train-llm 1 --projector <v>/vision_checkpoints/d12-stage1/projector.pt --tag d12-vision
+    $R scripts.base_eval --model-tag d12-vision                                                       # CORE, against d12's own
+    $R scripts.vision_train --mode chat --checkpoint-dir <v>/base_checkpoints/d12-vision --features <v>/vision_features/vqav2 <v>/vision_features/LLaVA_Instruct_150K --tag d12-vision
+
+Not in the chat mixture yet: chat_sft's identity, think and stitched sets (add them as --text-tasks
+when a WesleyGPT-branded vision chat is wanted). No chat_cli path for images yet.
