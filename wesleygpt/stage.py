@@ -6,6 +6,7 @@
 
 Only what models.json lists is copied: the tokenizer plus each model's weights and
 meta. Optimizer state (1.2 GB for d12) is for resuming training, never for serving.
+A `release` spec is downloaded whole from its public Hugging Face repo into releases/.
 """
 import argparse
 import shutil
@@ -20,9 +21,19 @@ TOKENIZER_FILES = ["tokenizer/token_bytes.pt", "tokenizer/tokenizer.pkl"]
 def files_for(specs):
     files = set(TOKENIZER_FILES)
     for s in specs:
+        if "release" in s:
+            continue
         ckpt = f"{SOURCE_DIRS[s['source']]}/{s['model_tag']}"
         files |= {f"{ckpt}/model_{s['step']:06d}.pt", f"{ckpt}/meta_{s['step']:06d}.json"}
     return sorted(files)
+
+
+def stage_releases(specs, out, download=None):
+    """Fetch each `release` spec's repo into out/releases/<repo id>."""
+    from wesleygpt.release import fetch_release
+    for s in specs:
+        if "release" in s:
+            fetch_release(s["release"], out / "releases" / s["release"], download=download)
 
 
 def stage_from_hf(repo_id, wanted, out, download=None):
@@ -45,7 +56,9 @@ def main():
     ap.add_argument("--models", default=DEFAULT_MODELS_FILE, type=Path)
     args = ap.parse_args()
 
-    wanted = files_for(read_model_specs(args.models))
+    specs = read_model_specs(args.models)
+    stage_releases(specs, args.out)
+    wanted = files_for(specs)
     if args.from_hf:
         stage_from_hf(args.from_hf, wanted, args.out)
         for f in wanted:

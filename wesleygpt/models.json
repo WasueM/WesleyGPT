@@ -33,7 +33,9 @@
     "source": "sft",
     "model_tag": "d12-identity",
     "step": 934,
-    "aliases": ["wesleygpt-d12-chat"]
+    "aliases": [
+      "wesleygpt-d12-chat"
+    ]
   },
   {
     "id": "wesleygpt-d12-sft",
@@ -51,5 +53,13 @@
     "model_tag": "d12",
     "step": 2520,
     "mode": "completion"
+  },
+  {
+    "id": "wesleygpt-written-d12-base",
+    "summary": "Hand-typed nanochat; continues text",
+    "description": "Trained on the copy of nanochat Wesley typed by hand, line by line. d12 (488M params, 65,536-token vocabulary) pretrained at home on an RTX 3060: 3,096 steps, 1.6B tokens, 20.7 hours. Validation 0.8275 bits per byte (the original Base: 0.8438). Not a chatbot yet: it continues whatever text you send.",
+    "release": "Wasue/WesleyGPT-Written-Base",
+    "mode": "completion",
+    "group": "wesley-written"
   }
 ]
