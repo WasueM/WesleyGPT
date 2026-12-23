@@ -19,10 +19,14 @@ mkdir -p "$V/evals$T"
 
 for c in localized_narratives "sharegpt4v(coco)" vqav2 LLaVA_Instruct_150K; do
   [ -f "$F/$c/.done" ] && continue
-  say "features $c"
-  rm -rf "$F/$c"
-  $R scripts.vision_features --config "$c" --limit $LIMIT --shard-size $SHARD --out "$F/$c"
-  touch "$F/$c/.done"
+  # streamed from Hugging Face: a home-network DNS blip outlasted the hub's own retries on 2026-12-22, so try again
+  for try in 1 2 3 4 5; do
+    say "features $c (try $try)"
+    rm -rf "$F/$c"
+    if $R scripts.vision_features --config "$c" --limit $LIMIT --shard-size $SHARD --out "$F/$c"; then touch "$F/$c/.done"; break; fi
+    sleep 60
+  done
+  [ -f "$F/$c/.done" ] || { say "features $c failed 5 times"; exit 1; }
 done
 CAPTIONS=("$F/localized_narratives" "$F/sharegpt4v(coco)")
 
