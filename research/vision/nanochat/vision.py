@@ -241,3 +241,42 @@ def describe(model, eyes, features, prompt, image_at, bos_id, stop_ids, max_toke
         ids.append(token)
         mask.append(False)
     return out
+
+
+# --- chatting: one conversation at a time, with a KV cache ---
+
+
+def with_image_slots(ids, image_ats, tokens_per_image, bos_id):
+    """ids with tokens_per_image slots inserted before each position in image_ats (positions in the
+    original ids, ascending, repeats allowed), and the (ids, mask) the hooks read."""
+    out, mask, start = [], [], 0
+    for at in sorted(image_ats):
+        out += ids[start:at] + [bos_id] * tokens_per_image
+        mask += [False] * (at - start) + [True] * tokens_per_image
+        start = at
+    return out + ids[start:], mask + [False] * (len(ids) - start)
+
+
+@torch.no_grad()
+def stream_reply(model, eyes, ids, mask, features, max_tokens, stop_ids, temperature=0.0, top_k=50, seed=0):
+    """Yield the reply's token ids one at a time. The prompt (images placed by mask, features in
+    order) is read once into a KV cache; each new token then costs one position, not the whole chat."""
+    from nanochat.common import COMPUTE_DTYPE
+    from nanochat.engine import KVCache, sample_next_token
+    device = next(model.parameters()).device
+    c = model.config
+    cache = KVCache(batch_size=1, num_heads=c.n_kv_head, seq_len=len(ids) + max_tokens, head_dim=c.n_embd // c.n_head,
+                    num_layers=c.n_layer, device=device, dtype=COMPUTE_DTYPE)
+    rng = torch.Generator(device=device).manual_seed(seed)
+    prompt = torch.tensor([ids], device=device)
+    if any(mask):
+        with eyes.seeing(torch.tensor([mask], device=device), features):
+            logits = model(prompt, kv_cache=cache)[:, -1]
+    else:
+        logits = model(prompt, kv_cache=cache)[:, -1]
+    for _ in range(max_tokens):
+        token = sample_next_token(logits, rng, temperature, top_k)
+        if token.item() in stop_ids:
+            return
+        yield token.item()
+        logits = model(token, kv_cache=cache)[:, -1]

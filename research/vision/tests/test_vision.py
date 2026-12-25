@@ -12,9 +12,12 @@ from nanochat.vision import (
     Projector,
     caption_doc,
     chat_doc,
+    describe,
     pack_rows,
+    stream_reply,
     text_doc,
     to_batch,
+    with_image_slots,
 )
 
 from nanochat import flash_attention
@@ -144,3 +147,23 @@ def test_feature_store_holds_out_the_last_file_of_every_folder(tmp_path):
     assert len(store.train) == 5 and len(store.val) == 3
     assert {store.texts[i][0]["assistant"] for i in store.val} == {"narratives1", "vqa1"}
     assert store.gather(torch.tensor(store.val[:1]), "cpu").shape == (1, GRID * GRID, VISION_DIM)
+
+
+def test_image_slots_go_before_each_marked_position():
+    ids, mask = with_image_slots([1, 2, 3, 4], [1, 3], tokens_per_image=2, bos_id=BOS)
+    assert ids == [1, BOS, BOS, 2, 3, BOS, BOS, 4]
+    assert mask == [False, True, True, False, False, True, True, False]
+
+
+def test_streaming_with_a_kv_cache_matches_recomputing_the_whole_sequence():
+    # describe() rereads everything each step; stream_reply reads the prompt once. Greedy, they must agree.
+    model = tiny_model()
+    eyes = Eyes(model, VISION_DIM, GRID)
+    torch.manual_seed(2)
+    features = torch.randn(1, GRID * GRID, VISION_DIM) * 5
+    prompt = [BOS, 5, 9, 11]
+    expected = describe(model, eyes, features, prompt, 1, BOS, stop_ids={99}, max_tokens=8)
+    ids, mask = with_image_slots(prompt, [1], TOKENS_PER_IMAGE, BOS)
+    unseen = list(stream_reply(model, eyes, ids, [False] * len(ids), None, max_tokens=8, stop_ids={99}))
+    assert expected != unseen, "pick an image that changes the reply, or this test proves nothing"
+    assert list(stream_reply(model, eyes, ids, mask, features, max_tokens=8, stop_ids={99})) == expected
