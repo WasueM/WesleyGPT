@@ -5,6 +5,9 @@
 # The key lives in ~/.wesleyqwen-api-key (mode 600); MangumHub holds the same value as Secret Manager's wesleyqwen-api-key.
 cd ~/wesleyqwen
 export WESLEYQWEN_BASE="$HOME/wesleyqwen/base/Qwen3.5-2B" WESLEYQWEN_GEMMA="$HOME/wesleyqwen/base/gemma-4-E2B-it" HF_HUB_OFFLINE=1 PYTHONWARNINGS=ignore TRANSFORMERS_VERBOSITY=error
+# The d12 that sees runs from the research branch's checkout (research/vision/scripts/vision_chat.py).
+export WESLEYGPT_RESEARCH="$HOME/research" NANOCHAT_BASE_DIR="$HOME/.cache/nanochat-mine"
+export WESLEYGPT_VISION_CHECKPOINT="$HOME/.cache/nanochat-mine-research/vision/chatsft_checkpoints/d12-vision"
 export WESLEYQWEN_API_KEY="$(cat ~/.wesleyqwen-api-key)"
 export WESLEYQWEN_ALLOWED_ORIGINS="https://mangumhub.com,http://localhost:3000"
 mkdir -p ~/wesleyqwen/logs

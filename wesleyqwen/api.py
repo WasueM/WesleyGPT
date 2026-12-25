@@ -31,6 +31,7 @@ import hmac
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -38,7 +39,7 @@ import uuid
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from queue import Empty
+from queue import Empty, Queue
 from threading import Event, Lock, Thread, Timer
 
 from wesleygpt.auth import bearer_key_is_valid
@@ -69,6 +70,8 @@ EXTENSIONS = {
 }
 PART_KINDS = {"image_url": "image", "video_url": "video", "audio_url": "audio"}
 FAMILIES = {family.name: family for family in (QWEN_FAMILY, GEMMA_FAMILY)}
+# A model with its own process, on the CPU: its entry's "command" speaks JSON lines (research/vision/scripts/vision_chat.py).
+WORKER = "worker"
 TIMED = ("video", "audio")
 DEFAULT_QUESTION = {"video": "Describe what happens in this video.", "audio": "Describe what you hear."}
 
@@ -118,17 +121,26 @@ def load_registry(path, env):
             raise ValueError(f"model {entry['id']} has modalities {entry['modalities']}; "
                              f"each must be one of {MODALITIES}, and text is required")
         family = entry.get("family", QWEN_FAMILY.name)
-        if family not in FAMILIES:
-            raise ValueError(f"model {entry['id']} has family {family!r}; each must be one of {', '.join(FAMILIES)}")
+        if family not in (*FAMILIES, WORKER):
+            raise ValueError(f"model {entry['id']} has family {family!r}; each must be one of {', '.join(FAMILIES)}, {WORKER}")
+        if family == WORKER and "command" not in entry:
+            raise ValueError(f"model {entry['id']} is a {WORKER} and needs the command that starts it")
         path_ = _expand(entry["path"], env)
+        extra = {"command": _expand(entry["command"], env)} if family == WORKER else {}
         models.append({**entry, "path": path_, "processor": _expand(entry.get("processor", path_), env),
-                       "thinking": bool(entry.get("thinking", False)), "family": family})
+                       "thinking": bool(entry.get("thinking", False)), "family": family, **extra})
     return models
 
 
-def public_model(model):
+def needs_gpu(model):
+    return model["family"] != WORKER
+
+
+def public_model(model, gpu_reason):
+    reason = gpu_reason if needs_gpu(model) else None
     return {"id": model["id"], "object": "model", "owned_by": "wesley", "summary": model["summary"],
-            "description": model["description"], "modalities": model["modalities"], "thinking": model["thinking"]}
+            "description": model["description"], "modalities": model["modalities"], "thinking": model["thinking"],
+            "ready": reason is None, "reason": reason}
 
 
 # --- chat requests ------------------------------------------------------------------------------
@@ -214,7 +226,7 @@ def parse_chat(body, models, uploads):
         if not isinstance(message, dict) or message.get("role") not in ("system", "user", "assistant"):
             raise RequestError(400, f"messages[{i}] must have role system|user|assistant")
         turns.append({"role": message["role"], "content": _content(message, i, model, uploads)})
-    if FAMILIES[model["family"]].hears_audio:
+    if model["family"] in FAMILIES and FAMILIES[model["family"]].hears_audio:
         last = turns[-1]["content"]
         files = [part for part in last if part["type"] != "text"]
         if len(files) > 1 and any(part["type"] in TIMED for part in files):
@@ -364,6 +376,7 @@ class Engine:
         self.loaded = None
         self.model = self.processor = self.family = None
         self.unload_timer = None
+        self.workers = {}  # model id -> its running Worker; kept, as a d12 on the CPU costs no GPU
 
     def _own_mb(self):
         import torch
@@ -538,6 +551,12 @@ class Engine:
     def stream(self, req):
         """Yield the reply's text, thinking inside <think>...</think>; None means "still working",
         for a keep-alive; Finish ends a cut-off reply."""
+        if not needs_gpu(req.model):
+            worker = self.workers.get(req.model["id"])
+            if worker is None:
+                worker = self.workers[req.model["id"]] = Worker(req.model["command"])
+            yield from worker.stream(req)
+            return
         with self.lock:
             if self.unload_timer:
                 self.unload_timer.cancel()
@@ -556,6 +575,77 @@ class Engine:
                 self.unload_timer = Timer(IDLE_UNLOAD_SECONDS, self._unload_if_idle)
                 self.unload_timer.daemon = True
                 self.unload_timer.start()
+
+
+class Worker:
+    """A model in its own process: one JSON request per line in, {"text"} pieces then {"done"} or {"error"} out."""
+
+    def __init__(self, command):
+        self.command = command
+        self.lock = Lock()
+        self.proc = None
+
+    def _start(self):
+        print(f"[api] starting {self.command}", flush=True)
+        # stderr goes to our log; stdout is the protocol, and a launcher may print plain lines before "ready".
+        self.proc = subprocess.Popen(shlex.split(self.command), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.lines = Queue()
+        Thread(target=lambda out, q: [q.put(line) for line in out] + [q.put(None)],
+               args=(self.proc.stdout, self.lines), daemon=True).start()
+        while not (yield from self._read()).get("ready"):
+            pass
+
+    def _read(self):
+        """The next JSON object it prints, yielding None while it thinks."""
+        while True:
+            try:
+                line = self.lines.get(timeout=HEARTBEAT_SECONDS)
+            except Empty:
+                yield None
+                continue
+            if line is None:
+                raise RuntimeError(f"the model's process exited (code {self.proc.wait()}); see the api log")
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict):
+                return message
+
+    def stop(self):
+        if self.proc:
+            self.proc.kill()
+            self.proc.wait()
+        self.proc = None
+
+    def stream(self, req):
+        with self.lock:
+            finished = False
+            try:
+                if self.proc is None or self.proc.poll() is not None:
+                    yield from self._start()
+                # It runs in another folder, so it gets absolute paths.
+                turns = [{**t, "content": t["content"] if isinstance(t["content"], str) else
+                          [{**p, p["type"]: os.path.abspath(p[p["type"]])} if p["type"] != "text" else p
+                           for p in t["content"]]} for t in req.turns]
+                self.proc.stdin.write(json.dumps({"messages": turns, "max_tokens": req.max_tokens,
+                                                  "temperature": req.temperature}) + "\n")
+                self.proc.stdin.flush()
+                while True:
+                    message = yield from self._read()
+                    if "error" in message:
+                        finished = True
+                        raise RuntimeError(message["error"])
+                    if message.get("done"):
+                        finished = True
+                        if message.get("length"):
+                            yield Finish("length")
+                        return
+                    yield message.get("text", "")
+            finally:
+                if not finished:
+                    # shortcut: the rest of the old reply is still coming, so restart it (~15 s); drain instead if that hurts
+                    self.stop()
 
 
 def working(fn, *args):
@@ -642,8 +732,9 @@ def handler_for(engine, config):
             elif self.path == "/v1/models":
                 if self.authorized():
                     reason = engine.busy_reason()
-                    self.send_json({"object": "list", "data": [public_model(m) for m in config.models],
-                                    "status": {"ready": reason is None, "reason": reason}})
+                    listed = [public_model(m, reason) for m in config.models]
+                    self.send_json({"object": "list", "data": listed,
+                                    "status": {"ready": any(m["ready"] for m in listed), "reason": reason}})
             else:
                 self.fail(404, f"no route GET {self.path}")
 
@@ -718,7 +809,7 @@ def handler_for(engine, config):
                 req = parse_chat(body, config.models, config.uploads)
             except RequestError as error:
                 return self.fail(error.status, error.message, "model_not_found" if error.status == 404 else None)
-            if (reason := engine.busy_reason()) is not None:
+            if needs_gpu(req.model) and (reason := engine.busy_reason()) is not None:
                 return self.fail(503, reason, "gpu_busy")
             if req.stream:
                 self.stream_reply(req)
