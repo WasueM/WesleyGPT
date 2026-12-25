@@ -7,7 +7,10 @@ with its result, whichever way it came out.
 
 ## Roadmap, in order (Wesley, 2026-12-22)
 
-1. **Images, arm 1 on the real d12** (frozen SigLIP 2 + projector). Section below. Started 2026-12-22.
+1. **Images, arm 1 on the real d12** (frozen SigLIP 2 + projector). Section below. Started 2026-12-22, done 2026-12-25.
+   Results: stage 2 text loss +0.88%, VIG +0.61 (shuffled-image gap +0.25), CORE 0.1752 -> 0.1676.
+   After chat SFT on VQAv2/LLaVA, a wrong image scores almost as well as the right one (gap +0.006):
+   the chat model leans on question priors. Next: a test set where priors fail, and the chat_cli image path.
 2. **Our own SigLIP-style encoder, from scratch on the 3060:** ViT-S/16, sigmoid (SigLIP) loss,
    Wesley's GPT blocks as the text tower, CC3M captions. Freeze it and attach it exactly like arm 1,
    so the only change is whose encoder it is.
