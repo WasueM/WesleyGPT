@@ -4,6 +4,7 @@
 Nothing here loads a model: the engine is a fake, so these run on any machine.
 """
 import json
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -22,6 +23,8 @@ MODELS = [
      "modalities": ["text", "image", "video"], "thinking": True, "family": "qwen"},
     {"id": "ears", "summary": "s", "description": "d", "path": "m/ears", "processor": "m/ears",
      "modalities": ["text", "image", "video", "audio"], "thinking": False, "family": "gemma"},
+    {"id": "small", "summary": "s", "description": "d", "path": "m/small", "processor": "m/small",
+     "modalities": ["text", "image"], "thinking": False, "family": "worker", "command": "true"},
 ]
 
 
@@ -80,14 +83,39 @@ def test_the_registry_rejects_a_family_it_does_not_know(tmp_path):
         load_registry(str(path), {})
 
 
+SHIPPED_ENV = {"WESLEYQWEN_BASE": "/base", "WESLEYQWEN_GEMMA": "/g", "WESLEYGPT_RESEARCH": "/r",
+               "WESLEYGPT_VISION_CHECKPOINT": "/c"}
+
+
+def test_a_worker_model_needs_a_command_and_its_variables_expand(tmp_path):
+    path = tmp_path / "models.json"
+    entry = {"id": "w", "summary": "s", "description": "d", "path": "${CKPT}", "modalities": ["text"], "family": "worker"}
+    path.write_text(json.dumps([entry]))
+    with pytest.raises(ValueError, match="command"):
+        load_registry(str(path), {"CKPT": "/c"})
+    path.write_text(json.dumps([{**entry, "command": "run --checkpoint ${CKPT}"}]))
+    [model] = load_registry(str(path), {"CKPT": "/c"})
+    assert model["command"] == "run --checkpoint /c" and model["path"] == "/c"
+
+
+def test_only_the_gpu_families_need_the_gpu():
+    assert [api.needs_gpu(m) for m in MODELS] == [True, True, False]
+
+
+def test_the_shipped_registry_offers_the_d12_that_sees():
+    models = {m["id"]: m for m in load_registry(api.REGISTRY, SHIPPED_ENV)}
+    assert models["wesleygpt-d12-vision"]["family"] == "worker"
+    assert models["wesleygpt-d12-vision"]["modalities"] == ["text", "image"]
+
+
 def test_the_shipped_registry_offers_gemma_with_ears():
-    models = {m["id"]: m for m in load_registry(api.REGISTRY, {"WESLEYQWEN_BASE": "/base", "WESLEYQWEN_GEMMA": "/g"})}
+    models = {m["id"]: m for m in load_registry(api.REGISTRY, SHIPPED_ENV)}
     assert models["gemma-4-e2b"]["family"] == "gemma"
     assert "audio" in models["gemma-4-e2b"]["modalities"]
 
 
 def test_the_shipped_registry_loads():
-    models = load_registry(api.REGISTRY, {"WESLEYQWEN_BASE": "/base", "WESLEYQWEN_GEMMA": "/g"})
+    models = load_registry(api.REGISTRY, SHIPPED_ENV)
     assert {m["id"] for m in models} >= {"qwen3.5-2b", "wesleyqwen-full", "wesleyqwen-lora", "wesleyqwen-qlora"}
 
 
@@ -369,7 +397,10 @@ def test_models_list_says_what_each_model_takes_and_whether_the_gpu_is_free(serv
     status, _, text = call(f"{url}/v1/models", headers=AUTH)
     listed = json.loads(text)
     assert status == 200
-    assert listed["status"] == {"ready": False, "reason": "a training job is using the GPU"}
+    # The CPU model still answers, so the PC as a whole is ready; each GPU model says why it is not.
+    assert listed["status"] == {"ready": True, "reason": "a training job is using the GPU"}
+    assert [(m["ready"], m["reason"]) for m in listed["data"]] == [
+        (False, "a training job is using the GPU"), (False, "a training job is using the GPU"), (True, None)]
     assert listed["data"][1]["modalities"] == ["text", "image", "video", "audio"]
     assert "path" not in listed["data"][0]
 
@@ -413,6 +444,27 @@ def test_chat_while_the_gpu_is_busy_is_a_503_that_says_why(server):
     engine.busy = "a training job is using the GPU"
     status, _, text = call(f"{url}/v1/chat/completions", "POST", json.dumps(body("hi")).encode(), AUTH)
     assert status == 503 and "training job" in json.loads(text)["error"]["message"]
+
+
+def test_a_model_that_runs_on_the_cpu_still_chats_while_the_gpu_is_busy(server):
+    url, engine, _ = server
+    engine.busy = "a training job is using the GPU"
+    status, _, text = call(f"{url}/v1/chat/completions", "POST", json.dumps(body("hi", model="small")).encode(), AUTH)
+    assert status == 200 and json.loads(text)["choices"][0]["message"]["content"] == "Hi!"
+
+
+def test_a_list_with_only_gpu_models_is_not_ready_while_the_gpu_is_busy(uploads):
+    engine = FakeEngine()
+    engine.busy = "busy"
+    config = api.ServerConfig(api_keys={KEY}, upload_key=KEY, uploads=uploads, models=MODELS[:2],
+                              allowed_origins=set(), max_upload_bytes=10)
+    httpd = api.make_server(engine, config, port=0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        _, _, text = call(f"http://127.0.0.1:{httpd.server_address[1]}/v1/models", headers=AUTH)
+        assert json.loads(text)["status"] == {"ready": False, "reason": "busy"}
+    finally:
+        httpd.shutdown()
 
 
 def test_a_bad_chat_request_is_a_400_in_openai_shape(server):
@@ -495,3 +547,65 @@ def test_slow_work_that_fails_fails_on_the_callers_thread():
         raise RuntimeError("ffmpeg failed")
     with pytest.raises(RuntimeError, match="ffmpeg failed"):
         drain(api.working(boom))
+
+
+# --- a worker model: a child process that speaks JSON lines ----------------------------------------
+
+# Prints noise before "ready" (as research.run does), then for each request echoes its last user text a
+# word at a time; "fail" answers with an error and "long" runs into max_tokens.
+WORKER = r"""
+import json, sys
+print("loading the model...", flush=True)
+print(json.dumps({"ready": True}), flush=True)
+for raw in sys.stdin:
+    req = json.loads(raw)
+    words = " ".join(p["text"] for p in req["messages"][-1]["content"] if p["type"] == "text").split()
+    if words == ["fail"]:
+        print(json.dumps({"error": "ValueError: no"}), flush=True)
+        continue
+    for w in words[:req["max_tokens"]]:
+        print(json.dumps({"text": w + " "}), flush=True)
+    print(json.dumps({"done": True, "length": len(words) > req["max_tokens"]}), flush=True)
+"""
+
+
+@pytest.fixture
+def worker_engine(tmp_path):
+    script = tmp_path / "worker.py"
+    script.write_text(WORKER)
+    engine = api.Engine(str(tmp_path / "no-job-status"))
+    model = {**MODELS[2], "command": f"{sys.executable} {script}"}
+    yield engine, model
+    for worker in engine.workers.values():
+        worker.stop()
+
+
+def ask(engine, model, text, max_tokens=50):
+    req = api.ChatRequest(model=model, turns=[{"role": "user", "content": [{"type": "text", "text": text}]}],
+                          max_tokens=max_tokens, temperature=None, thinking=False, stream=True)
+    return [piece for piece in engine.stream(req) if piece is not None]
+
+
+def test_a_worker_streams_its_reply(worker_engine):
+    assert ask(*worker_engine, "hello there") == ["hello ", "there "]
+
+
+def test_a_worker_reply_cut_off_by_max_tokens_says_so(worker_engine):
+    pieces = ask(*worker_engine, "one two three", max_tokens=2)
+    assert pieces[:2] == ["one ", "two "] and isinstance(pieces[-1], api.Finish) and pieces[-1].reason == "length"
+
+
+def test_a_worker_error_is_raised_and_the_worker_keeps_going(worker_engine):
+    with pytest.raises(RuntimeError, match="no"):
+        ask(*worker_engine, "fail")
+    assert ask(*worker_engine, "still here") == ["still ", "here "]
+
+
+def test_a_caller_hanging_up_does_not_leave_the_old_reply_for_the_next_one(worker_engine):
+    engine, model = worker_engine
+    req = api.ChatRequest(model=model, turns=[{"role": "user", "content": [{"type": "text", "text": "a b c d"}]}],
+                          max_tokens=50, temperature=None, thinking=False, stream=True)
+    pieces = engine.stream(req)
+    assert next(p for p in pieces if p is not None) == "a "
+    pieces.close()  # the browser went away mid-reply
+    assert ask(engine, model, "fresh") == ["fresh "]

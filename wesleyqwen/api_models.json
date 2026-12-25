@@ -63,5 +63,18 @@
       "audio"
     ],
     "thinking": true
+  },
+  {
+    "id": "wesleygpt-d12-vision",
+    "summary": "Wesley's own d12, from scratch, with eyes",
+    "description": "The 286M-parameter nanochat d12 Wesley trained from scratch, taught to see: a frozen SigLIP 2 reads each picture and a small projector Wesley trained turns it into 49 words the d12 reads. Chat-tuned on VQAv2 and LLaVA captions, so it is best at short questions about one photo; it is small and guesses often. Runs on the CPU in Wesley's house, so it answers even while the GPU is busy.",
+    "path": "${WESLEYGPT_VISION_CHECKPOINT}",
+    "family": "worker",
+    "command": "env -C ${WESLEYGPT_RESEARCH} .venv/bin/python -m research.run vision scripts.vision_chat --checkpoint-dir ${WESLEYGPT_VISION_CHECKPOINT}",
+    "modalities": [
+      "text",
+      "image"
+    ],
+    "thinking": false
   }
 ]
