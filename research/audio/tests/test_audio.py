@@ -214,3 +214,20 @@ def test_decode_audio_reads_an_m4a_voice_memo_from_its_path(tmp_path):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "aac", str(memo)], check=True)
     samples = decode_audio(memo)
     assert abs(len(samples) - 2 * 16000) < 2000
+
+
+def test_a_training_log_reads_back_as_curves():
+    from nanochat.audio import read_run_log
+    log = """stage2: 30720 training clips (100.3 h), 1280 held out
+step 00000 | held-out text loss 1.6413 (+0.00% vs start) | held-out image loss 0.8848 (+0.00% vs start) | VIG +0.4128 | audio loss real 2.2079 silence 5.6112 shuffled 5.4142 | from the sound +3.4033, from its order +3.2063
+    clip 19456: asked 'Transcribe this audio.', model says 'step 00010 | loss 9.9'
+step 00000 | loss 1.3359 | 4,658 tok/s | 0.2 min
+step 00010 | loss 1.2000 | 12,000 tok/s | 1.0 min
+step 00050 | held-out text loss 1.7675 (+7.69% vs start) | audio loss real 0.9495 silence 6.1111 shuffled 5.7000 | from the sound +5.1616, from its order +4.7505
+WER 17.9% over 500 clips, 10665 words ('Transcribe this audio.')
+"""
+    run = read_run_log(log)
+    assert run["train"] == [(0, 1.3359), (10, 1.2)]
+    assert run["eval"][0] == {"step": 0, "text": 1.6413, "image": 0.8848, "audio": 2.2079, "silence": 5.6112}
+    assert run["eval"][1] == {"step": 50, "text": 1.7675, "image": None, "audio": 0.9495, "silence": 6.1111}
+    assert run["wer"] == 17.9

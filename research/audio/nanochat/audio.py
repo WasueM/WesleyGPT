@@ -297,3 +297,29 @@ class WhisperFrames:
         hidden = self.encoder(inputs.to(self.device, self.encoder.dtype)).last_hidden_state  # (clips, 1500, dim)
         pooled = hidden.view(len(clips), -1, 2, hidden.shape[-1]).mean(2).half().cpu().numpy()
         return [pooled[i, :self.frames_for(samples)] for i, samples in enumerate(clips)]
+
+
+_TRAIN_LINE = re.compile(r"^step (\d+) \| loss ([\d.]+) \|")
+_EVAL_LINE = re.compile(r"^step (\d+) \| held-out text loss ([\d.]+)")
+
+
+def _number_after(label, line):
+    found = re.search(label + r" ([\d.]+)", line)
+    return float(found.group(1)) if found else None
+
+
+def read_run_log(text):
+    """audio_train's printout (and audio_eval's WER line) as curves: what plot_runs draws."""
+    run = {"train": [], "eval": [], "wer": None}
+    for line in text.splitlines():  # sample answers are indented, so a "step" inside one never starts a line
+        if found := _TRAIN_LINE.match(line):
+            run["train"].append((int(found.group(1)), float(found.group(2))))
+        elif found := _EVAL_LINE.match(line):
+            run["eval"].append({
+                "step": int(found.group(1)), "text": float(found.group(2)),
+                "image": _number_after("held-out image loss", line),
+                "audio": _number_after("audio loss real", line), "silence": _number_after("silence", line),
+            })
+        elif line.startswith("WER ") and (found := re.match(r"WER ([\d.]+)%", line)):
+            run["wer"] = float(found.group(1))
+    return run
