@@ -13,10 +13,17 @@ counts what one pass of each stream packs into and `audio_train` / `vision_train
 that needs more. Why: overnight, held-out image loss jumped at the start of passes 2-5 in every long run,
 at steps predicted in advance from the row picks. Under the rule e2's recipe (1,600 steps) needs about
 3x the image features (15,300 rows; 49,152 images pack into 5,276) and 2.3x the audio (15,379 rows; 71,680
-clips pack into 6,654). Not yet covered: upstream `scripts/chat_sft.py` repeats MMLU x3, GSM8K x4 and the
-identity set by design, and stages re-read the same SmolTalk from its start, so a whole lineage can
-still show a conversation once per stage. Small sets (identity) grow by generating new variants, never
-by repeating.
+clips pack into 6,654).
+
+It holds across a model's whole history too (Wesley, same day): no stage retrains on anything an earlier
+stage saw. Every checkpoint carries `data_used.json`, the ids of every example its GPT, projector and ears
+ever trained on plus how many pretraining files were read; trainers drop those and refuse a checkpoint with
+no ledger (`scripts.seed_ledger` writes one for older checkpoints, counting everything their folders held).
+An example is the item with its own text: the same COCO photo with different questions counts as new, since
+about a quarter of vqav2's photos are also in LLaVA and sharegpt4v. Breaches already baked into existing
+checkpoints: vision stage 2 re-read d12's pretraining text from file 0, and upstream `scripts/chat_sft.py`
+repeats MMLU x3, GSM8K x4 and the identity set (left as is, it is upstream). Small sets (identity) grow by
+generating new variants, never by repeating.
 
 ## Roadmap, in order (Wesley, 2026-12-22)
 
