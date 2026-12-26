@@ -89,8 +89,18 @@ np.save(os.path.join(out_dir, "silence.npy"), silence)
 with open(os.path.join(out_dir, "info.json"), "w") as f:
     json.dump({"encoder": args.encoder, "dataset": dataset, "source": args.source, "audio_dim": whisper.audio_dim, "stack": args.stack}, f, indent=2)
 
-# shortcut: no resume, a crash re-encodes from the start; add one if a source ever takes more than a few minutes to redo
-shard, feats, clips, done, skipped, seconds = 0, [], [], 0, 0, 0.0
+shard, feats, clips, done, skipped, seconds, next_row = 0, [], [], 0, 0, 0.0, args.skip
+while True:  # a network drop killed a long run on 2026-12-26: carry on after the last whole shard, whose clips are written last
+    try:
+        with open(os.path.join(out_dir, f"clips_{shard:05d}.json")) as f:
+            written = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        break
+    done += len(written)
+    next_row = written[-1]["row"] + 1 if "row" in written[-1] else args.skip + done  # older files have no row: assume none too long
+    shard += 1
+if done:
+    print(f"resuming after {shard} whole shards, {done} clips, at row {next_row}", flush=True)
 
 
 def flush_shard():
@@ -107,9 +117,9 @@ def flush_shard():
 def batches():
     batch = []
     for n, pair in enumerate(rows()):
-        if n < args.skip:
+        if n < next_row:
             continue
-        batch.append(pair)
+        batch.append((n, *pair))
         if len(batch) == args.batch_size:
             yield batch
             batch = []
@@ -119,13 +129,13 @@ def batches():
 
 with ThreadPoolExecutor(8) as pool:  # ffmpeg runs as its own process, so threads decode in parallel
     for batch in batches():
-        samples = list(pool.map(lambda pair: decode_audio(pair[0]), batch))
-        keep = [(s, text) for s, (_, text) in zip(samples, batch) if len(s) <= MAX_SECONDS * SAMPLE_RATE]
+        samples = list(pool.map(lambda item: decode_audio(item[1]), batch))
+        keep = [(s, text, n) for s, (n, _, text) in zip(samples, batch) if len(s) <= MAX_SECONDS * SAMPLE_RATE]
         skipped += len(batch) - len(keep)
         keep = keep[:args.limit - done]
-        for frames, (s, text) in zip(whisper([s for s, _ in keep]) if keep else [], keep):
+        for frames, (s, text, n) in zip(whisper([s for s, _, _ in keep]) if keep else [], keep):
             start = sum(len(f) for f in feats)
-            clips.append({"start": start, "frames": len(frames), "turns": [{"user": prompts[done % len(prompts)], "assistant": answer(text)}]})
+            clips.append({"start": start, "frames": len(frames), "row": n, "turns": [{"user": prompts[done % len(prompts)], "assistant": answer(text)}]})
             feats.append(frames)
             done += 1
             seconds += len(s) / SAMPLE_RATE

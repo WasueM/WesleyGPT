@@ -30,8 +30,7 @@ extract() {  # $1 folder, then the extraction command
   local out=$1; shift
   [ -f "$out/.done" ] && return 0
   for try in 1 2 3 4 5; do
-    say "features -> $out (try $try)"
-    rm -rf "$out"
+    say "features -> $out (try $try)"  # a retry resumes after the last whole shard
     "$@" --out "$out" && { touch "$out/.done"; return 0; }
     sleep 60
   done

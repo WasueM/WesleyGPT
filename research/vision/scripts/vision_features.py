@@ -69,7 +69,7 @@ def rows():
             for row in parquet.read_row_group(group, columns=["images", "texts"]).to_pylist():
                 if len(row["images"]) == 1 and row["texts"]:
                     usable += 1
-                    if usable > args.skip:  # skipped rows are downloaded but never decoded
+                    if usable > args.skip + resumed:  # skipped rows are downloaded but never decoded
                         yield row["images"][0]["bytes"], row["texts"]
 
 
@@ -81,8 +81,17 @@ assert grid * grid == patches, f"{args.encoder} gives {patches} patches, not a s
 with open(os.path.join(out_dir, "info.json"), "w") as f:
     json.dump({"encoder": args.encoder, "dataset": args.dataset, "config": args.config, "grid": grid, "vision_dim": int(vision_dim)}, f, indent=2)
 
-# shortcut: no resume, a crash re-encodes from the start; add one if 50k images ever takes more than a few minutes of real loss
 shard, feats, texts, batch, done = 0, [], [], [], 0
+while True:  # a network drop killed a long run on 2026-12-26: carry on after the last whole shard, whose texts are written last
+    try:
+        with open(os.path.join(out_dir, f"texts_{shard:05d}.json")) as f:
+            done += len(json.load(f))
+    except (FileNotFoundError, json.JSONDecodeError):
+        break
+    shard += 1
+resumed = done
+if done:
+    print(f"resuming after {shard} whole shards, {done} images", flush=True)
 
 
 def flush_batch():
