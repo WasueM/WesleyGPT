@@ -33,6 +33,7 @@ parser.add_argument("--dataset", default="HuggingFaceM4/FineVision")
 parser.add_argument("--config", default="localized_narratives", help="FineVision subset: captions such as localized_narratives or sharegpt4v(coco), conversations such as vqav2 or LLaVA_Instruct_150K")
 parser.add_argument("--encoder", default="google/siglip2-base-patch16-224")
 parser.add_argument("--limit", type=int, default=50_000, help="images to encode")
+parser.add_argument("--skip", type=int, default=0, help="usable rows to pass over first, so a second run of a subset gets new images")
 parser.add_argument("--shard-size", type=int, default=1024, help="images per file; the last file is held out for evaluation")
 parser.add_argument("--batch-size", type=int, default=64)
 parser.add_argument("--device-type", default="", help="cuda|cpu|mps (empty = autodetect)")
@@ -58,8 +59,8 @@ def encode(images):
 
 
 def rows():
-    """(PIL image, turns) for each single-image row of the subset, streamed one row group at a time."""
-    fs = HfFileSystem()
+    """(image bytes, turns) for each single-image row of the subset after --skip, streamed one row group at a time."""
+    fs, usable = HfFileSystem(), 0
     files = sorted(f for f in HfApi().list_repo_files(args.dataset, repo_type="dataset") if f.startswith(f"{args.config}/") and f.endswith(".parquet"))
     assert files, f"no parquet files under {args.dataset}/{args.config}"
     for name in files:
@@ -67,7 +68,9 @@ def rows():
         for group in range(parquet.num_row_groups):
             for row in parquet.read_row_group(group, columns=["images", "texts"]).to_pylist():
                 if len(row["images"]) == 1 and row["texts"]:
-                    yield Image.open(io.BytesIO(row["images"][0]["bytes"])).convert("RGB"), row["texts"]
+                    usable += 1
+                    if usable > args.skip:  # skipped rows are downloaded but never decoded
+                        yield row["images"][0]["bytes"], row["texts"]
 
 
 blank = encode([Image.new("RGB", (224, 224), (128, 128, 128))])
@@ -83,7 +86,7 @@ shard, feats, texts, batch, done = 0, [], [], [], 0
 
 
 def flush_batch():
-    feats.append(encode([image for image, _ in batch]))
+    feats.append(encode([Image.open(io.BytesIO(data)).convert("RGB") for data, _ in batch]))
     texts.extend(turns for _, turns in batch)
     batch.clear()
 

@@ -10,6 +10,7 @@ Arm A of wesley/TODO.md: the image vectors come from a frozen SigLIP 2 (computed
 scripts/vision_features.py), and the Projector below is the only new part that trains.
 """
 import glob
+import hashlib
 import itertools
 import json
 import os
@@ -171,7 +172,7 @@ class FeatureStore:
     """
 
     def __init__(self, folders):
-        self.feats, self.where, self.texts, self.train, self.val = [], [], [], [], []
+        self.feats, self.where, self.texts, self.ids, self.train, self.val = [], [], [], [], [], []
         infos = []
         for folder in folders:
             with open(os.path.join(folder, "info.json")) as f:
@@ -188,6 +189,8 @@ class FeatureStore:
                 (self.val if n == len(shards) - 1 else self.train).extend(range(first, len(self.where)))
                 self.feats.append(feats)
                 self.texts += texts
+                # a photo with its own questions is one example, whichever folder or extraction it came from
+                self.ids += [example_id(infos[-1]["dataset"], json.dumps(turns, sort_keys=True)) for turns in texts]
         shapes = {(info["grid"], info["vision_dim"]) for info in infos}
         assert len(shapes) == 1, f"feature folders disagree on (grid, vision_dim): {shapes}"
         (self.grid, self.vision_dim), = shapes
@@ -295,3 +298,39 @@ def check_one_pass(streams, need):
         if have < n:
             short.append(f"the run needs {n:,} {kind} rows but one pass over its {kind} data packs into only {have:,}")
     assert not short, "; ".join(short) + ": add data or cut --num-iterations (training never repeats an example)"
+
+
+# --- the once-only rule across a model's history ---
+LEDGER = "data_used.json"
+
+
+def example_id(source, key):
+    return hashlib.sha1(f"{source}\n{key}".encode()).hexdigest()[:16]
+
+
+def read_ledger(dirs):
+    """Everything a model's history trained on: the union of the ledgers of its parts (GPT, eyes, ears)."""
+    ledger = {"ids": set(), "pretraining_files": 0}
+    for d in dirs:
+        path = os.path.join(d, LEDGER)
+        assert os.path.exists(path), f"{d} has no {LEDGER}, so what it trained on is unknown: write one with scripts.seed_ledger first"
+        with open(path) as f:
+            part = json.load(f)
+        ledger["ids"].update(part["ids"])
+        ledger["pretraining_files"] = max(ledger["pretraining_files"], part["pretraining_files"])
+    return ledger
+
+
+def write_ledger(out_dir, ledger):
+    with open(os.path.join(out_dir, LEDGER), "w") as f:
+        json.dump({"ids": sorted(ledger["ids"]), "pretraining_files": ledger["pretraining_files"]}, f)
+
+
+def fresh(indices, ids, seen):
+    """The indices whose example the history has not seen, keeping one of any example that appears twice."""
+    keep, taken = [], set(seen)
+    for i in indices:
+        if ids[i] not in taken:
+            keep.append(i)
+            taken.add(ids[i])
+    return keep

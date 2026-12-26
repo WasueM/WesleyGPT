@@ -20,6 +20,7 @@ from contextlib import contextmanager
 
 import numpy as np
 import torch
+from nanochat.vision import example_id
 from torch import nn
 
 SAMPLE_RATE = 16_000  # what Whisper was trained on
@@ -182,7 +183,7 @@ class AudioStore:
     """
 
     def __init__(self, folders):
-        self.feats, self.where, self.texts, self.train, self.val = [], [], [], [], []
+        self.feats, self.where, self.texts, self.ids, self.train, self.val = [], [], [], [], [], []
         infos = []
         for folder in folders:
             with open(os.path.join(folder, "info.json")) as f:
@@ -199,6 +200,8 @@ class AudioStore:
                 (self.val if n == len(shards) - 1 else self.train).extend(range(first, len(self.where)))
                 self.feats.append(feats)
                 self.texts += [clip["turns"] for clip in clips]
+                # by the dataset's answer only: the prompt was picked at random when the clip was extracted
+                self.ids += [example_id(infos[-1]["dataset"], "\n".join(t["assistant"] for t in clip["turns"])) for clip in clips]
         shapes = {(info["audio_dim"], info["stack"]) for info in infos}
         assert len(shapes) == 1, f"audio feature folders disagree on (audio_dim, stack): {shapes}"
         (self.audio_dim, self.stack), = shapes

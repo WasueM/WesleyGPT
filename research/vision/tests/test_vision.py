@@ -138,7 +138,7 @@ def test_feature_store_holds_out_the_last_file_of_every_folder(tmp_path):
     for name, sizes in (("narratives", (3, 2)), ("vqa", (2, 1))):
         folder = tmp_path / name
         folder.mkdir()
-        (folder / "info.json").write_text(json.dumps({"grid": GRID, "vision_dim": VISION_DIM}))
+        (folder / "info.json").write_text(json.dumps({"dataset": "d", "grid": GRID, "vision_dim": VISION_DIM}))
         np.save(folder / "blank.npy", np.zeros((1, GRID * GRID, VISION_DIM), np.float16))
         for shard, n in enumerate(sizes):
             np.save(folder / f"feats_{shard:05d}.npy", np.full((n, GRID * GRID, VISION_DIM), shard, np.float16))
@@ -179,3 +179,43 @@ def test_a_run_that_would_repeat_an_example_refuses_to_start():
     from nanochat.vision import check_one_pass
     with pytest.raises(AssertionError, match=r"needs 6 text rows .* only 5; the run needs 4 image rows .* only 3"):
         check_one_pass({"text": lambda: iter(range(5)), "image": lambda: iter(range(3))}, {"text": 6, "image": 4})
+
+
+def test_a_model_inherits_every_example_its_parts_were_trained_on(tmp_path):
+    from nanochat.vision import read_ledger, write_ledger
+    gpt, ears = tmp_path / "gpt", tmp_path / "ears"
+    gpt.mkdir(), ears.mkdir()
+    write_ledger(gpt, {"ids": {"a", "b"}, "pretraining_files": 40})
+    write_ledger(ears, {"ids": {"c"}, "pretraining_files": 0})
+    assert read_ledger([gpt, ears]) == {"ids": {"a", "b", "c"}, "pretraining_files": 40}
+
+
+def test_a_checkpoint_with_no_ledger_refuses_to_be_trained_from(tmp_path):
+    import pytest
+    from nanochat.vision import read_ledger
+    with pytest.raises(AssertionError, match="what it trained on is unknown"):
+        read_ledger([tmp_path])
+
+
+def test_fresh_drops_what_the_history_saw_and_second_copies():
+    from nanochat.vision import fresh
+    ids = ["a", "b", "c", "b", "d"]
+    assert fresh(range(5), ids, {"a"}) == [1, 2, 4]
+
+
+def test_the_same_example_in_two_folders_gets_one_id(tmp_path):
+    import json
+
+    import numpy as np
+    from nanochat.vision import FeatureStore
+    turns = [[{"user": "What is it?", "assistant": "A dog."}], [{"user": "Color?", "assistant": "Red."}]]
+    for name in ("one", "two"):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "info.json").write_text(json.dumps({"dataset": "d", "config": "c", "grid": 1, "vision_dim": 2}))
+        np.save(folder / "blank.npy", np.zeros((1, 1, 2), np.float16))
+        for shard in range(2):
+            np.save(folder / f"feats_{shard:05d}.npy", np.zeros((2, 1, 2), np.float16))
+            (folder / f"texts_{shard:05d}.json").write_text(json.dumps(turns))
+    store = FeatureStore([tmp_path / "one", tmp_path / "two"])
+    assert store.ids[0] == store.ids[4] and store.ids[0] != store.ids[1]

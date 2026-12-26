@@ -25,6 +25,7 @@ import os
 import random
 import time
 
+import pyarrow.parquet as pq
 import torch
 from nanochat.vision import (
     Eyes,
@@ -34,15 +35,19 @@ from nanochat.vision import (
     chat_doc,
     check_one_pass,
     describe,
+    example_id,
+    fresh,
     pack_rows,
+    read_ledger,
     text_doc,
     to_batch,
     visual_losses,
+    write_ledger,
 )
 
 from nanochat.checkpoint_manager import build_model, find_last_step, save_checkpoint
 from nanochat.common import autodetect_device_type, compute_init, get_base_dir, print0
-from nanochat.dataset import parquets_iter_batched
+from nanochat.dataset import list_parquet_files, parquets_iter_batched
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--mode", choices=["caption", "chat"], default="caption")
@@ -90,6 +95,9 @@ else:
     assert not args.projector, f"--projector {args.projector} does not exist"
     assert not train_llm, "stage 2 and chat start from a trained projector: run stage 1 first and pass --projector"
 tpi = eyes.tokens_per_image
+# the once-only rule holds across the model's whole history: what the GPT or projector ever trained on is never shown again
+ledger = read_ledger([args.checkpoint_dir] + ([os.path.dirname(os.path.abspath(args.projector))] if args.projector else []))
+shown = {"ids": set(), "pretraining_files": ledger["pretraining_files"]}  # what this run's training streams have pulled
 
 
 # --- image documents ---
@@ -112,9 +120,9 @@ else:
 
 
 def image_rows():
-    order = list(store.train)
+    order = fresh(store.train, store.ids, ledger["ids"])
     random.Random(0).shuffle(order)
-    return pack_rows((image_docs[i] for i in order), seq_len + 1, tpi, bos)
+    return pack_rows((shown["ids"].add(store.ids[i]) or image_docs[i] for i in order), seq_len + 1, tpi, bos)
 
 
 # --- text documents: plain pretraining text for captions, the chat_sft mixture for chat ---
@@ -135,12 +143,29 @@ if chat:
 
     def text_docs(split):
         dataset = text_sets["train" if split == "train" else "test"]
+        taken = set(ledger["ids"]) if split == "train" else set()
         for i in range(len(dataset)):
-            yield text_doc(*tokenizer.render_conversation(dataset[i], max_tokens=seq_len))
+            conversation = dataset[i]
+            if split == "train":
+                key = example_id("chat", json.dumps(conversation, sort_keys=True))
+                if key in taken:
+                    continue
+                taken.add(key)
+                shown["ids"].add(key)
+            yield text_doc(*tokenizer.render_conversation(conversation, max_tokens=seq_len))
 else:
     def text_docs(split):
-        for texts in parquets_iter_batched(split):
-            yield from (text_doc(ids) for ids in tokenizer.encode(texts, prepend=bos))
+        if split != "train":
+            for texts in parquets_iter_batched(split):
+                yield from (text_doc(ids) for ids in tokenizer.encode(texts, prepend=bos))
+            return
+        # pretraining read the files in order from the first, so the history's files are a count, not a list of documents
+        start = ledger["pretraining_files"]
+        for n, path in enumerate(list_parquet_files()[:-1][start:], start=start + 1):
+            shown["pretraining_files"] = n
+            parquet = pq.ParquetFile(path)
+            for group in range(parquet.num_row_groups):
+                yield from (text_doc(ids) for ids in tokenizer.encode(parquet.read_row_group(group).column("text").to_pylist(), prepend=bos))
 
 
 def text_rows(split):
@@ -159,6 +184,7 @@ need = {"image": (args.device_batch_size - n_text) * args.grad_accum * args.num_
 if n_text:
     need["text"] = n_text * args.grad_accum * args.num_iterations
 check_one_pass({"image": image_rows, "text": lambda: text_rows("train")}, need)
+shown = {"ids": set(), "pretraining_files": ledger["pretraining_files"]}  # the check pulled every stream once; only training counts
 print0("every example is shown at most once; this run takes " + ", ".join(f"{n:,} {k} rows" for k, n in need.items()))
 image_stream = image_rows()
 text_stream = text_rows("train") if n_text else None
@@ -244,6 +270,7 @@ if train_llm:
     save_checkpoint(out_dir, args.num_iterations, model.state_dict(), None, meta)
 os.makedirs(out_dir, exist_ok=True)
 torch.save(eyes.state_dict(), os.path.join(out_dir, "projector.pt"))
+write_ledger(out_dir, {"ids": ledger["ids"] | shown["ids"], "pretraining_files": shown["pretraining_files"]})
 with open(os.path.join(out_dir, "vision.json"), "w") as f:
     json.dump({"grid": store.grid, "vision_dim": store.vision_dim, "base_checkpoint": os.path.abspath(args.checkpoint_dir), "base_step": step, **vars(args)}, f, indent=2)
 print0(f"saved to {out_dir}")

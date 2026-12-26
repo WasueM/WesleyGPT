@@ -150,7 +150,7 @@ def test_media_slots_for_chat_go_before_each_marked_position():
 
 def write_store(folder, clips_per_shard, frames=4):
     folder.mkdir()
-    (folder / "info.json").write_text(json.dumps({"audio_dim": AUDIO_DIM, "stack": STACK}))
+    (folder / "info.json").write_text(json.dumps({"dataset": "d", "audio_dim": AUDIO_DIM, "stack": STACK}))
     np.save(folder / "silence.npy", np.zeros((16, AUDIO_DIM), np.float16))
     for shard, n in enumerate(clips_per_shard):
         np.save(folder / f"feats_{shard:05d}.npy", np.arange(n * frames * AUDIO_DIM, dtype=np.float16).reshape(n * frames, AUDIO_DIM))
@@ -231,3 +231,21 @@ WER 17.9% over 500 clips, 10665 words ('Transcribe this audio.')
     assert run["eval"][0] == {"step": 0, "text": 1.6413, "image": 0.8848, "audio": 2.2079, "silence": 5.6112}
     assert run["eval"][1] == {"step": 50, "text": 1.7675, "image": None, "audio": 0.9495, "silence": 6.1111}
     assert run["wer"] == 17.9
+
+
+def test_a_clip_is_known_by_its_answer_not_the_prompt_picked_for_it(tmp_path):
+    import json
+
+    import numpy as np
+    from nanochat.audio import AudioStore
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    (folder / "info.json").write_text(json.dumps({"dataset": "d", "audio_dim": 2, "stack": 2}))
+    np.save(folder / "silence.npy", np.zeros((4, 2), np.float32))
+    for shard in range(2):
+        np.save(folder / f"feats_{shard:05d}.npy", np.zeros((8, 2), np.float16))
+        clips = [{"start": 0, "frames": 4, "turns": [{"user": "Transcribe this audio.", "assistant": "Hello there."}]},
+                 {"start": 4, "frames": 4, "turns": [{"user": "What does the speaker say?", "assistant": "Hello there."}]}]
+        (folder / f"clips_{shard:05d}.json").write_text(json.dumps(clips))
+    store = AudioStore([folder])
+    assert len(set(store.ids)) == 1

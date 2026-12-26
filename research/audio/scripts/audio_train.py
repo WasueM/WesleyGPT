@@ -38,7 +38,16 @@ from nanochat.audio import (
     to_media_batch,
     with_media_slots,
 )
-from nanochat.vision import Eyes, FeatureStore, check_one_pass, stream_tokens
+from nanochat.vision import (
+    Eyes,
+    FeatureStore,
+    check_one_pass,
+    example_id,
+    fresh,
+    read_ledger,
+    stream_tokens,
+    write_ledger,
+)
 
 from nanochat import flash_attention
 from nanochat.checkpoint_manager import build_model, find_last_step, save_checkpoint
@@ -99,6 +108,9 @@ if args.ears:
 else:
     assert not train_llm, "stage 2 starts from trained ears: run stage 1 first and pass --ears"
 images = FeatureStore(args.image_features) if args.image_features else None
+# the once-only rule holds across the model's whole history: what the GPT, eyes or ears ever trained on is never shown again
+ledger = read_ledger([args.checkpoint_dir] + ([os.path.dirname(os.path.abspath(args.ears))] if args.ears else []))
+shown = set()  # what this run's training streams have pulled
 
 
 def conversation(turns, last_answer=None):
@@ -120,10 +132,10 @@ def image_doc(i):
     return media_chat_doc(ids, mask, user_start, [("image", i, eyes.tokens_per_image)])
 
 
-def one_pass(make, indices):
-    order = list(indices)
+def one_pass(make, store):
+    order = fresh(store.train, store.ids, ledger["ids"])
     random.Random(0).shuffle(order)
-    return pack_media_rows((make(i) for i in order), seq_len + 1, bos)
+    return pack_media_rows((shown.add(store.ids[i]) or make(i) for i in order), seq_len + 1, bos)
 
 
 from tasks.common import TaskMixture
@@ -145,8 +157,16 @@ def text_rows(split):
     dataset = text_sets[split]
 
     def docs():
+        taken = set(ledger["ids"]) if split == "train" else set()
         for i in range(len(dataset)):
-            yield media_chat_doc(*tokenizer.render_conversation(dataset[i], max_tokens=seq_len), user_start, [])
+            conversation = dataset[i]
+            if split == "train":
+                key = example_id("chat", json.dumps(conversation, sort_keys=True))
+                if key in taken:
+                    continue
+                taken.add(key)
+                shown.add(key)
+            yield media_chat_doc(*tokenizer.render_conversation(conversation, max_tokens=seq_len), user_start, [])
     return pack_media_rows(docs(), seq_len + 1, bos)
 
 
@@ -160,17 +180,18 @@ val = {
 }
 if images:
     val["image"] = take(pack_media_rows((image_doc(i) for i in images.val), seq_len + 1, bos), args.eval_rows)
-makers = {"audio": lambda: one_pass(audio_doc, audio.train)}
+makers = {"audio": lambda: one_pass(audio_doc, audio)}
 if text_fraction:
     makers["text"] = lambda: text_rows("train")
 if image_fraction:
-    makers["image"] = lambda: one_pass(image_doc, images.train)
+    makers["image"] = lambda: one_pass(image_doc, images)
 weights = {"audio": 1 - text_fraction - image_fraction, "text": text_fraction, "image": image_fraction}
 kinds = list(makers)
 row_rng = random.Random(0)
 plan = [row_rng.choices(kinds, [weights[k] for k in kinds])[0] for _ in range(args.num_iterations * args.grad_accum * args.device_batch_size)]
 need = collections.Counter(plan)
 check_one_pass(makers, need)
+shown.clear()  # the check pulled every stream once; only training counts
 print0("every example is shown at most once; this run takes " + ", ".join(f"{need[k]:,} {k} rows" for k in kinds))
 streams = {kind: make() for kind, make in makers.items()}
 plan = iter(plan)
@@ -280,6 +301,7 @@ if train_llm:
     for name in ("projector.pt", "vision.json"):  # the eyes it was trained with travel with it
         shutil.copy(os.path.join(args.checkpoint_dir, name), out_dir)
 torch.save(ears.state_dict(), os.path.join(out_dir, "ears.pt"))
+write_ledger(out_dir, {"ids": ledger["ids"] | shown, "pretraining_files": ledger["pretraining_files"]})
 with open(os.path.join(out_dir, "audio.json"), "w") as f:
     json.dump({"audio_dim": audio.audio_dim, "stack": audio.stack, "start_checkpoint": os.path.abspath(args.checkpoint_dir), "start_step": step, **vars(args)}, f, indent=2)
 print0(f"saved to {out_dir}")
