@@ -9,12 +9,13 @@ and held-out audio loss, one panel each, one line per run.
 A run is name=training log[,WER log]; runs keep the order given, and so their colours.
 """
 import argparse
+import itertools
 
 import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
 
-from nanochat.audio import read_run_log  # noqa: E402
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from nanochat.audio import read_run_log
 
 COLOURS = ["#257de0", "#f47230", "#00b894", "#f2a600"]  # the validated default categorical slots, in order
 INK, MUTED, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
@@ -31,9 +32,11 @@ runs = []
 for spec in args.run:
     name, paths = spec.split("=", 1)
     logs = paths.split(",")
-    run = read_run_log(open(logs[0]).read())
+    with open(logs[0]) as f:
+        run = read_run_log(f.read())
     if len(logs) > 1:
-        run["wer"] = read_run_log(open(logs[1]).read())["wer"]
+        with open(logs[1]) as f:
+            run["wer"] = read_run_log(f.read())["wer"]
     assert run["train"], f"{logs[0]} has no training lines"
     runs.append((name, run))
 
@@ -72,7 +75,7 @@ for ax, (title, series) in zip(axes.flat, panels):
         ax.set_ylim(min(shown) - pad, max(shown) + pad)
     gap = (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.06  # keep end labels apart
     ends.sort(key=lambda e: e[1])
-    for below, above in zip(ends, ends[1:]):
+    for below, above in itertools.pairwise(ends):
         above[1] = max(above[1], below[1] + gap)
     for x, y, name in ends:
         ax.annotate(name, (x, y), xytext=(6, 0), textcoords="offset points", va="center", fontsize=8, color=INK)

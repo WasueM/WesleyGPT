@@ -19,6 +19,7 @@ with --image-fraction and --text-fraction. The vision projector never trains her
   - the model's answer for two held-out clips.
 """
 import argparse
+import collections
 import json
 import os
 import random
@@ -27,8 +28,17 @@ import time
 from contextlib import ExitStack
 
 import torch
-from nanochat.audio import FRAMES_PER_SECOND, AudioStore, Ears, media_chat_doc, pack_media_rows, shuffle_within_clips, to_media_batch, with_media_slots
-from nanochat.vision import Eyes, FeatureStore, stream_tokens
+from nanochat.audio import (
+    FRAMES_PER_SECOND,
+    AudioStore,
+    Ears,
+    media_chat_doc,
+    pack_media_rows,
+    shuffle_within_clips,
+    to_media_batch,
+    with_media_slots,
+)
+from nanochat.vision import Eyes, FeatureStore, check_one_pass, stream_tokens
 
 from nanochat import flash_attention
 from nanochat.checkpoint_manager import build_model, find_last_step, save_checkpoint
@@ -110,17 +120,16 @@ def image_doc(i):
     return media_chat_doc(ids, mask, user_start, [("image", i, eyes.tokens_per_image)])
 
 
-def endless(make, indices):
+def one_pass(make, indices):
     order = list(indices)
-    for epoch in range(10**9):
-        random.Random(epoch).shuffle(order)
-        yield from pack_media_rows((make(i) for i in order), seq_len + 1, bos)
+    random.Random(0).shuffle(order)
+    return pack_media_rows((make(i) for i in order), seq_len + 1, bos)
 
 
-from tasks.common import TaskMixture  # noqa: E402
-from tasks.gsm8k import GSM8K  # noqa: E402
-from tasks.mmlu import MMLU  # noqa: E402
-from tasks.smoltalk import SmolTalk  # noqa: E402
+from tasks.common import TaskMixture
+from tasks.gsm8k import GSM8K
+from tasks.mmlu import MMLU
+from tasks.smoltalk import SmolTalk
 
 TASKS = {
     "smoltalk": lambda split: SmolTalk(split=split),
@@ -136,9 +145,8 @@ def text_rows(split):
     dataset = text_sets[split]
 
     def docs():
-        for _ in range(10**9 if split == "train" else 1):
-            for i in range(len(dataset)):
-                yield media_chat_doc(*tokenizer.render_conversation(dataset[i], max_tokens=seq_len), user_start, [])
+        for i in range(len(dataset)):
+            yield media_chat_doc(*tokenizer.render_conversation(dataset[i], max_tokens=seq_len), user_start, [])
     return pack_media_rows(docs(), seq_len + 1, bos)
 
 
@@ -152,14 +160,20 @@ val = {
 }
 if images:
     val["image"] = take(pack_media_rows((image_doc(i) for i in images.val), seq_len + 1, bos), args.eval_rows)
-streams = {"audio": endless(audio_doc, audio.train)}
+makers = {"audio": lambda: one_pass(audio_doc, audio.train)}
 if text_fraction:
-    streams["text"] = text_rows("train")
+    makers["text"] = lambda: text_rows("train")
 if image_fraction:
-    streams["image"] = endless(image_doc, images.train)
+    makers["image"] = lambda: one_pass(image_doc, images.train)
 weights = {"audio": 1 - text_fraction - image_fraction, "text": text_fraction, "image": image_fraction}
-kinds = list(streams)
+kinds = list(makers)
 row_rng = random.Random(0)
+plan = [row_rng.choices(kinds, [weights[k] for k in kinds])[0] for _ in range(args.num_iterations * args.grad_accum * args.device_batch_size)]
+need = collections.Counter(plan)
+check_one_pass(makers, need)
+print0("every example is shown at most once; this run takes " + ", ".join(f"{need[k]:,} {k} rows" for k in kinds))
+streams = {kind: make() for kind, make in makers.items()}
+plan = iter(plan)
 tokens_per_step = args.device_batch_size * args.grad_accum * seq_len
 hours = sum(audio.where[i][2] for i in audio.train) / FRAMES_PER_SECOND / 3600
 print0(f"{stage}: {len(audio.train)} training clips ({hours:.1f} h), {len(audio.val)} held out; rows are "
@@ -244,7 +258,7 @@ for it in range(args.num_iterations):
     if it % args.eval_every == 0:
         evaluate(it)
     for _ in range(args.grad_accum):
-        rows = [next(streams[row_rng.choices(kinds, [weights[k] for k in kinds])[0]]) for _ in range(args.device_batch_size)]
+        rows = [next(streams[next(plan)]) for _ in range(args.device_batch_size)]
         loss = loss_on(*to_media_batch(rows, device))
         (loss / args.grad_accum).backward()
     for optimizer in optimizers:

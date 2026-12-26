@@ -167,3 +167,15 @@ def test_streaming_with_a_kv_cache_matches_recomputing_the_whole_sequence():
     unseen = list(stream_reply(model, eyes, ids, [False] * len(ids), None, max_tokens=8, stop_ids={99}))
     assert expected != unseen, "pick an image that changes the reply, or this test proves nothing"
     assert list(stream_reply(model, eyes, ids, mask, features, max_tokens=8, stop_ids={99})) == expected
+
+
+def test_a_run_that_fits_in_one_pass_is_allowed():
+    from nanochat.vision import check_one_pass
+    check_one_pass({"text": lambda: iter(range(5)), "image": lambda: iter(range(3))}, {"text": 5, "image": 3})
+
+
+def test_a_run_that_would_repeat_an_example_refuses_to_start():
+    import pytest
+    from nanochat.vision import check_one_pass
+    with pytest.raises(AssertionError, match=r"needs 6 text rows .* only 5; the run needs 4 image rows .* only 3"):
+        check_one_pass({"text": lambda: iter(range(5)), "image": lambda: iter(range(3))}, {"text": 6, "image": 4})

@@ -10,6 +10,7 @@ Arm A of wesley/TODO.md: the image vectors come from a frozen SigLIP 2 (computed
 scripts/vision_features.py), and the Projector below is the only new part that trains.
 """
 import glob
+import itertools
 import json
 import os
 from contextlib import contextmanager, nullcontext
@@ -282,3 +283,15 @@ def stream_tokens(model, ids, context, max_tokens, stop_ids, temperature=0.0, to
             return
         yield token.item()
         logits = model(token, kv_cache=cache)[:, -1]
+
+
+def check_one_pass(streams, need):
+    """The once-only rule: a training run shows every example (text, conversation, image or clip) at most once,
+    because repeats are where memorizing starts. streams maps a kind to a function giving a fresh one-pass row
+    generator; need maps a kind to the rows the run will take. Fails before any training when one kind falls short."""
+    short = []
+    for kind, n in need.items():
+        have = sum(1 for _ in itertools.islice(streams[kind](), n))
+        if have < n:
+            short.append(f"the run needs {n:,} {kind} rows but one pass over its {kind} data packs into only {have:,}")
+    assert not short, "; ".join(short) + ": add data or cut --num-iterations (training never repeats an example)"

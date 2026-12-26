@@ -20,8 +20,8 @@ from nanochat.audio import (
     sentence,
     shuffle_within_clips,
     to_media_batch,
-    word_error_rate,
     with_media_slots,
+    word_error_rate,
 )
 from nanochat.vision import Eyes
 
@@ -131,7 +131,7 @@ def test_packing_keeps_each_document_whole_and_text_rows_have_no_media():
     rows = list(pack_media_rows([clip, text, clip], row_len=18, bos_id=BOS))
     assert [len(row["ids"]) for row in rows] == [18, 18]
     assert [row["media"]["audio"] for row in rows] == [[0], [0]]
-    _, targets, masks, _ = to_media_batch(rows[:1], "cpu")
+    _, targets, _, _ = to_media_batch(rows[:1], "cpu")
     assert targets[0, 13:16].tolist() == [5, 6, 7]  # the text document right after the clip trains on every token
 
 

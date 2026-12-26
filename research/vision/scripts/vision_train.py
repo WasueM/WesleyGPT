@@ -32,6 +32,7 @@ from nanochat.vision import (
     caption_doc,
     caption_loss,
     chat_doc,
+    check_one_pass,
     describe,
     pack_rows,
     text_doc,
@@ -112,9 +113,8 @@ else:
 
 def image_rows():
     order = list(store.train)
-    for epoch in range(10**9):
-        random.Random(epoch).shuffle(order)
-        yield from pack_rows((image_docs[i] for i in order), seq_len + 1, tpi, bos)
+    random.Random(0).shuffle(order)
+    return pack_rows((image_docs[i] for i in order), seq_len + 1, tpi, bos)
 
 
 # --- text documents: plain pretraining text for captions, the chat_sft mixture for chat ---
@@ -135,14 +135,12 @@ if chat:
 
     def text_docs(split):
         dataset = text_sets["train" if split == "train" else "test"]
-        for _ in range(10**9 if split == "train" else 1):
-            for i in range(len(dataset)):
-                yield text_doc(*tokenizer.render_conversation(dataset[i], max_tokens=seq_len))
+        for i in range(len(dataset)):
+            yield text_doc(*tokenizer.render_conversation(dataset[i], max_tokens=seq_len))
 else:
     def text_docs(split):
-        for _ in range(10**9 if split == "train" else 1):
-            for texts in parquets_iter_batched(split):
-                yield from (text_doc(ids) for ids in tokenizer.encode(texts, prepend=bos))
+        for texts in parquets_iter_batched(split):
+            yield from (text_doc(ids) for ids in tokenizer.encode(texts, prepend=bos))
 
 
 def text_rows(split):
@@ -157,6 +155,11 @@ val_image_rows = take(pack_rows((image_docs[i] for i in store.val), seq_len + 1,
 val_text_rows = take(text_rows("val"), args.eval_rows)
 n_text = round(text_fraction * args.device_batch_size)
 assert n_text < args.device_batch_size, f"--text-fraction {text_fraction} leaves no image rows in a batch of {args.device_batch_size}"
+need = {"image": (args.device_batch_size - n_text) * args.grad_accum * args.num_iterations}
+if n_text:
+    need["text"] = n_text * args.grad_accum * args.num_iterations
+check_one_pass({"image": image_rows, "text": lambda: text_rows("train")}, need)
+print0("every example is shown at most once; this run takes " + ", ".join(f"{n:,} {k} rows" for k, n in need.items()))
 image_stream = image_rows()
 text_stream = text_rows("train") if n_text else None
 tokens_per_step = args.device_batch_size * args.grad_accum * seq_len

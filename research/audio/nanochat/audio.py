@@ -264,7 +264,7 @@ def decode_audio(source):
     piped = isinstance(source, (bytes, bytearray))
     result = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", "pipe:0" if piped else os.fspath(source),
                              "-f", "f32le", "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"],
-                            input=source if piped else None, capture_output=True)
+                            input=source if piped else None, capture_output=True, check=False)  # the returncode is checked below, with ffmpeg's message
     if result.returncode != 0 or not result.stdout:
         what = f"{len(source)} bytes" if piped else os.fspath(source)
         raise ValueError(f"ffmpeg could not read the audio ({what}): {result.stderr.decode(errors='replace').strip()[-300:]}")
@@ -276,7 +276,10 @@ class WhisperFrames:
     cut to the clip's real length and rounded up to a whole token."""
 
     def __init__(self, name, device, stack):
-        from transformers import WhisperFeatureExtractor, WhisperModel  # the base environment lacks transformers
+        from transformers import (  # the base environment lacks transformers
+            WhisperFeatureExtractor,
+            WhisperModel,
+        )
         self.device, self.stack = device, stack
         self.extractor = WhisperFeatureExtractor.from_pretrained(name)
         dtype = torch.float16 if device.type == "cuda" else torch.float32
