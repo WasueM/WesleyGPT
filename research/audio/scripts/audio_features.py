@@ -14,9 +14,9 @@ An hour of audio takes about 140 MB.
 Sources (check the licence before using one for anything but research):
     librispeech:<split>  openslr/librispeech_asr, read audiobooks, CC BY 4.0: transcribe the speech
     audiocaps:<split>    OpenSound/AudioCaps, 10 s YouTube clips with a written caption, CC BY-NC 4.0
+    peoples:clean        MLCommons/peoples_speech, read and spoken English from the web, CC BY / CC BY-SA 4.0
 """
 import argparse
-import io
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +25,13 @@ import numpy as np
 import pyarrow.parquet as pq
 import torch
 from huggingface_hub import HfApi, HfFileSystem
-from nanochat.audio import MAX_SECONDS, SAMPLE_RATE, WhisperFrames, decode_audio, sentence
+from nanochat.audio import (
+    MAX_SECONDS,
+    SAMPLE_RATE,
+    WhisperFrames,
+    decode_audio,
+    sentence,
+)
 
 from nanochat.common import autodetect_device_type, get_base_dir
 
@@ -41,10 +47,11 @@ def caption_sentence(text):
 SOURCES = {  # name: (dataset, file prefix for a split, the text column, prompts, how the answer is written)
     "librispeech": ("openslr/librispeech_asr", "all/{split}/", "text", SPEECH_PROMPTS, sentence),
     "audiocaps": ("OpenSound/AudioCaps", "data/{split}-", "caption", SOUND_PROMPTS, caption_sentence),
+    "peoples": ("MLCommons/peoples_speech", "{split}/train-", "text", SPEECH_PROMPTS, sentence),  # split: clean; lower-case, unpunctuated
 }
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--source", required=True, help="librispeech:<split> or audiocaps:<split>, e.g. librispeech:train.clean.100")
+parser.add_argument("--source", required=True, help="librispeech:<split>, audiocaps:<split> or peoples:clean, e.g. librispeech:train.clean.100")
 parser.add_argument("--encoder", default="openai/whisper-small")
 parser.add_argument("--stack", type=int, default=2, help="frames per GPT token (2 at 25 a second = 12.5 tokens a second)")
 parser.add_argument("--limit", type=int, default=20_000, help="clips to encode")
