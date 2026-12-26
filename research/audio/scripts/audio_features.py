@@ -1,0 +1,128 @@
+# Wesley wrote this
+"""Run frozen Whisper-small once over a speech or sound dataset and save its frames for audio_train.
+
+    python -m research.run vision+audio scripts.audio_features --source librispeech:train.clean.100 --limit 20000
+
+The encoder never trains in arm A, so running it once here saves it running every step. Parquet row
+groups stream from the Hugging Face hub, so nothing is downloaded whole. Writes <base>/audio_features/<source>/:
+    feats_00000.npy      every clip's frames joined, (frames, 768) float16, 25 a second
+    clips_00000.json     per clip: where its frames start, how many, and its {"user", "assistant"} turns
+    silence.npy          what the encoder makes of 30 s of silence, the "no information" input
+    info.json            encoder, audio_dim and stack, which audio_train reads
+An hour of audio takes about 140 MB.
+
+Sources (check the licence before using one for anything but research):
+    librispeech:<split>  openslr/librispeech_asr, read audiobooks, CC BY 4.0: transcribe the speech
+    audiocaps:<split>    OpenSound/AudioCaps, 10 s YouTube clips with a written caption, CC BY-NC 4.0
+"""
+import argparse
+import io
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pyarrow.parquet as pq
+import torch
+from huggingface_hub import HfApi, HfFileSystem
+from nanochat.audio import MAX_SECONDS, SAMPLE_RATE, WhisperFrames, decode_audio, sentence
+
+from nanochat.common import autodetect_device_type, get_base_dir
+
+SPEECH_PROMPTS = ["Transcribe this audio.", "What does the speaker say?", "Write down exactly what is said.", "Please transcribe the recording."]
+SOUND_PROMPTS = ["What do you hear?", "Describe this sound.", "What is happening in this audio clip?", "Describe the audio."]
+
+
+def caption_sentence(text):
+    text = text.strip()
+    return text[:1].upper() + text[1:] + ("" if text.endswith((".", "!", "?")) else ".")
+
+
+SOURCES = {  # name: (dataset, file prefix for a split, the text column, prompts, how the answer is written)
+    "librispeech": ("openslr/librispeech_asr", "all/{split}/", "text", SPEECH_PROMPTS, sentence),
+    "audiocaps": ("OpenSound/AudioCaps", "data/{split}-", "caption", SOUND_PROMPTS, caption_sentence),
+}
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--source", required=True, help="librispeech:<split> or audiocaps:<split>, e.g. librispeech:train.clean.100")
+parser.add_argument("--encoder", default="openai/whisper-small")
+parser.add_argument("--stack", type=int, default=2, help="frames per GPT token (2 at 25 a second = 12.5 tokens a second)")
+parser.add_argument("--limit", type=int, default=20_000, help="clips to encode")
+parser.add_argument("--shard-size", type=int, default=1024, help="clips per file; the last file is held out for evaluation")
+parser.add_argument("--batch-size", type=int, default=32)
+parser.add_argument("--device-type", default="", help="cuda|cpu|mps (empty = autodetect)")
+parser.add_argument("--out", default="", help="default: <base>/audio_features/<source>")
+args = parser.parse_args()
+
+name, _, split = args.source.partition(":")
+assert name in SOURCES and split, f"--source must be one of {sorted(SOURCES)} then :<split>, got {args.source!r}"
+dataset, prefix, text_column, prompts, answer = SOURCES[name]
+device = torch.device(autodetect_device_type() if args.device_type == "" else args.device_type)
+out_dir = args.out or os.path.join(get_base_dir(), "audio_features", args.source.replace(":", "-"))
+os.makedirs(out_dir, exist_ok=True)
+whisper = WhisperFrames(args.encoder, device, args.stack)
+
+
+def rows():
+    """(audio bytes, text) for each row of the split, streamed one row group at a time."""
+    fs = HfFileSystem()
+    start = prefix.format(split=split)
+    files = sorted(f for f in HfApi().list_repo_files(dataset, repo_type="dataset") if f.startswith(start) and f.endswith(".parquet"))
+    assert files, f"no parquet files under {dataset}/{start}"
+    for file in files:
+        parquet = pq.ParquetFile(fs.open(f"datasets/{dataset}/{file}"))
+        for group in range(parquet.num_row_groups):
+            for row in parquet.read_row_group(group, columns=["audio", text_column]).to_pylist():
+                yield row["audio"]["bytes"], row[text_column]
+
+
+silence = whisper([np.zeros(MAX_SECONDS * SAMPLE_RATE, np.float32)])[0]
+np.save(os.path.join(out_dir, "silence.npy"), silence)
+with open(os.path.join(out_dir, "info.json"), "w") as f:
+    json.dump({"encoder": args.encoder, "dataset": dataset, "source": args.source, "audio_dim": whisper.audio_dim, "stack": args.stack}, f, indent=2)
+
+# shortcut: no resume, a crash re-encodes from the start; add one if a source ever takes more than a few minutes to redo
+shard, feats, clips, done, skipped, seconds = 0, [], [], 0, 0, 0.0
+
+
+def flush_shard():
+    global shard
+    np.save(os.path.join(out_dir, f"feats_{shard:05d}.npy"), np.concatenate(feats))
+    with open(os.path.join(out_dir, f"clips_{shard:05d}.json"), "w") as f:
+        json.dump(clips, f)
+    print(f"shard {shard}: {len(clips)} clips, {done}/{args.limit} total, {seconds / 3600:.1f} h of audio, {skipped} too long", flush=True)
+    shard += 1
+    feats.clear()
+    clips.clear()
+
+
+def batches():
+    batch = []
+    for pair in rows():
+        batch.append(pair)
+        if len(batch) == args.batch_size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
+with ThreadPoolExecutor(8) as pool:  # ffmpeg runs as its own process, so threads decode in parallel
+    for batch in batches():
+        samples = list(pool.map(lambda pair: decode_audio(pair[0]), batch))
+        keep = [(s, text) for s, (_, text) in zip(samples, batch) if len(s) <= MAX_SECONDS * SAMPLE_RATE]
+        skipped += len(batch) - len(keep)
+        keep = keep[:args.limit - done]
+        for frames, (s, text) in zip(whisper([s for s, _ in keep]) if keep else [], keep):
+            start = sum(len(f) for f in feats)
+            clips.append({"start": start, "frames": len(frames), "turns": [{"user": prompts[done % len(prompts)], "assistant": answer(text)}]})
+            feats.append(frames)
+            done += 1
+            seconds += len(s) / SAMPLE_RATE
+            if len(clips) == args.shard_size:
+                flush_shard()
+        if done == args.limit:
+            break
+if clips:
+    flush_shard()
+print(f"wrote {done} clips ({seconds / 3600:.1f} h) of {whisper.audio_dim}-wide frames to {out_dir}")

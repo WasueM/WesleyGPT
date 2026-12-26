@@ -12,7 +12,7 @@ scripts/vision_features.py), and the Projector below is the only new part that t
 import glob
 import json
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import numpy as np
 import torch
@@ -257,10 +257,16 @@ def with_image_slots(ids, image_ats, tokens_per_image, bos_id):
     return out + ids[start:], mask + [False] * (len(ids) - start)
 
 
-@torch.no_grad()
 def stream_reply(model, eyes, ids, mask, features, max_tokens, stop_ids, temperature=0.0, top_k=50, seed=0):
-    """Yield the reply's token ids one at a time. The prompt (images placed by mask, features in
-    order) is read once into a KV cache; each new token then costs one position, not the whole chat."""
+    """Yield the reply's token ids one at a time, the images placed by mask with features in order."""
+    seeing = eyes.seeing(torch.tensor([mask], device=next(model.parameters()).device), features) if any(mask) else nullcontext()
+    return stream_tokens(model, ids, seeing, max_tokens, stop_ids, temperature, top_k, seed)
+
+
+@torch.no_grad()
+def stream_tokens(model, ids, context, max_tokens, stop_ids, temperature=0.0, top_k=50, seed=0):
+    """Yield the reply's token ids one at a time. The prompt is read once into a KV cache inside
+    `context` (where the senses place their vectors); each new token then costs one position."""
     from nanochat.common import COMPUTE_DTYPE
     from nanochat.engine import KVCache, sample_next_token
     device = next(model.parameters()).device
@@ -268,12 +274,8 @@ def stream_reply(model, eyes, ids, mask, features, max_tokens, stop_ids, tempera
     cache = KVCache(batch_size=1, num_heads=c.n_kv_head, seq_len=len(ids) + max_tokens, head_dim=c.n_embd // c.n_head,
                     num_layers=c.n_layer, device=device, dtype=COMPUTE_DTYPE)
     rng = torch.Generator(device=device).manual_seed(seed)
-    prompt = torch.tensor([ids], device=device)
-    if any(mask):
-        with eyes.seeing(torch.tensor([mask], device=device), features):
-            logits = model(prompt, kv_cache=cache)[:, -1]
-    else:
-        logits = model(prompt, kv_cache=cache)[:, -1]
+    with context:
+        logits = model(torch.tensor([ids], device=device), kv_cache=cache)[:, -1]
     for _ in range(max_tokens):
         token = sample_next_token(logits, rng, temperature, top_k)
         if token.item() in stop_ids:
