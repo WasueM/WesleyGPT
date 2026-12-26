@@ -48,6 +48,7 @@ parser.add_argument("--source", required=True, help="librispeech:<split> or audi
 parser.add_argument("--encoder", default="openai/whisper-small")
 parser.add_argument("--stack", type=int, default=2, help="frames per GPT token (2 at 25 a second = 12.5 tokens a second)")
 parser.add_argument("--limit", type=int, default=20_000, help="clips to encode")
+parser.add_argument("--skip", type=int, default=0, help="rows to pass over first, so a second run of a source gets new clips")
 parser.add_argument("--shard-size", type=int, default=1024, help="clips per file; the last file is held out for evaluation")
 parser.add_argument("--batch-size", type=int, default=32)
 parser.add_argument("--device-type", default="", help="cuda|cpu|mps (empty = autodetect)")
@@ -98,7 +99,9 @@ def flush_shard():
 
 def batches():
     batch = []
-    for pair in rows():
+    for n, pair in enumerate(rows()):
+        if n < args.skip:
+            continue
         batch.append(pair)
         if len(batch) == args.batch_size:
             yield batch
