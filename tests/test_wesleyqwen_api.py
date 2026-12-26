@@ -84,7 +84,7 @@ def test_the_registry_rejects_a_family_it_does_not_know(tmp_path):
 
 
 SHIPPED_ENV = {"WESLEYQWEN_BASE": "/base", "WESLEYQWEN_GEMMA": "/g", "WESLEYGPT_RESEARCH": "/r",
-               "WESLEYGPT_VISION_CHECKPOINT": "/c"}
+               "WESLEYGPT_VISION_CHECKPOINT": "/c", "WESLEYGPT_AUDIO_CHECKPOINT": "/a"}
 
 
 def test_a_worker_model_needs_a_command_and_its_variables_expand(tmp_path):
@@ -106,6 +106,13 @@ def test_the_shipped_registry_offers_the_d12_that_sees():
     models = {m["id"]: m for m in load_registry(api.REGISTRY, SHIPPED_ENV)}
     assert models["wesleygpt-d12-vision"]["family"] == "worker"
     assert models["wesleygpt-d12-vision"]["modalities"] == ["text", "image"]
+
+
+def test_the_shipped_registry_runs_the_d12_that_sees_and_hears_as_a_worker():
+    models = {m["id"]: m for m in load_registry(api.REGISTRY, SHIPPED_ENV)}
+    omni = models["wesleygpt-d12-vision-audio"]
+    assert omni["family"] == "worker" and omni["modalities"] == ["text", "image", "audio"]
+    assert "research.run vision+audio scripts.omni_chat --checkpoint-dir /a" in omni["command"]
 
 
 def test_the_shipped_registry_offers_gemma_with_ears():

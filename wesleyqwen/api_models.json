@@ -76,5 +76,19 @@
       "image"
     ],
     "thinking": false
+  },
+  {
+    "id": "wesleygpt-d12-vision-audio",
+    "summary": "Wesley's own d12, from scratch, with eyes and ears",
+    "description": "The d12 that sees, taught to hear as well: a frozen Whisper-small encoder listens and a second small projector Wesley trained turns every second of sound into 12.5 words the d12 reads. Trained on LibriSpeech audiobooks (transcribing speech) and AudioCaps (describing sounds), so it is best at 'transcribe this' and 'what do you hear?' for clips up to about 2 minutes. Small and often wrong. Runs on the CPU in Wesley's house, so it answers even while the GPU is busy.",
+    "path": "${WESLEYGPT_AUDIO_CHECKPOINT}",
+    "family": "worker",
+    "command": "env -C ${WESLEYGPT_RESEARCH} .venv/bin/python -m research.run vision+audio scripts.omni_chat --checkpoint-dir ${WESLEYGPT_AUDIO_CHECKPOINT}",
+    "modalities": [
+      "text",
+      "image",
+      "audio"
+    ],
+    "thinking": false
   }
 ]
