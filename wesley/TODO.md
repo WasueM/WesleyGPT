@@ -5,6 +5,19 @@ Ideas Wesley wants to run on WesleyGPT, each with enough context to start
 cold. Move an entry to a model card or `wesley/README.md` once it has run,
 with its result, whichever way it came out.
 
+## Rule: every training example is shown at most once (Wesley, 2026-12-26)
+
+No run repeats a text, conversation, image or clip; at our size there is enough data to never need a
+second epoch. Enforced in code on the `research` branch: `check_one_pass` (`research/vision/nanochat/vision.py`)
+counts what one pass of each stream packs into and `audio_train` / `vision_train` refuse to start a run
+that needs more. Why: overnight, held-out image loss jumped at the start of passes 2-5 in every long run,
+at steps predicted in advance from the row picks. Under the rule e2's recipe (1,600 steps) needs about
+3x the image features (15,300 rows; 49,152 images pack into 5,276) and 2.3x the audio (15,379 rows; 71,680
+clips pack into 6,654). Not yet covered: upstream `scripts/chat_sft.py` repeats MMLU x3, GSM8K x4 and the
+identity set by design, and stages re-read the same SmolTalk from its start, so a whole lineage can
+still show a conversation once per stage. Small sets (identity) grow by generating new variants, never
+by repeating.
+
 ## Roadmap, in order (Wesley, 2026-12-22)
 
 1. **Images, arm 1 on the real d12** (frozen SigLIP 2 + projector). Section below. Started 2026-12-22, done 2026-12-25.
