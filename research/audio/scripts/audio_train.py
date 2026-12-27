@@ -20,6 +20,7 @@ with --image-fraction and --text-fraction. The vision projector never trains her
 """
 import argparse
 import collections
+import itertools
 import json
 import os
 import random
@@ -194,7 +195,8 @@ row_rng = random.Random(0)
 rows_per_iteration = args.grad_accum * args.device_batch_size
 plan = [row_rng.choices(kinds, [weights[k] for k in kinds])[0] for _ in range(args.num_iterations * rows_per_iteration)]
 if args.fit_iterations:
-    have = {kind: sum(1 for _ in make()) for kind, make in makers.items()}
+    asked = collections.Counter(plan)
+    have = {kind: sum(1 for _ in itertools.islice(make(), asked[kind])) for kind, make in makers.items()}  # counting past the full plan is wasted
     fit = fit_iterations(plan, rows_per_iteration, have)
     assert fit > 0, f"not one step of fresh data: one pass gives {have}"
     if fit < args.num_iterations:
