@@ -71,17 +71,24 @@ os.makedirs(out_dir, exist_ok=True)
 whisper = WhisperFrames(args.encoder, device, args.stack)
 
 
-def rows():
-    """(audio bytes, text) for each row of the split, streamed one row group at a time."""
+def rows(first):
+    """(row number, audio bytes, text) for each row of the split from row `first` on, streamed one row group at a time."""
     fs = HfFileSystem()
     start = prefix.format(split=split)
     files = sorted(f for f in HfApi().list_repo_files(dataset, repo_type="dataset") if f.startswith(start) and f.endswith(".parquet"))
     assert files, f"no parquet files under {dataset}/{start}"
+    n = 0
     for file in files:
         parquet = pq.ParquetFile(fs.open(f"datasets/{dataset}/{file}"))
         for group in range(parquet.num_row_groups):
+            size = parquet.metadata.row_group(group).num_rows
+            if n + size <= first:  # a resume after a crash skips whole groups by their row count instead of downloading them
+                n += size
+                continue
             for row in parquet.read_row_group(group, columns=["audio", text_column]).to_pylist():
-                yield row["audio"]["bytes"], row[text_column]
+                if n >= first:
+                    yield n, row["audio"]["bytes"], row[text_column]
+                n += 1
 
 
 silence = whisper([np.zeros(MAX_SECONDS * SAMPLE_RATE, np.float32)])[0]
@@ -116,10 +123,8 @@ def flush_shard():
 
 def batches():
     batch = []
-    for n, pair in enumerate(rows()):
-        if n < next_row:
-            continue
-        batch.append((n, *pair))
+    for item in rows(next_row):
+        batch.append(item)
         if len(batch) == args.batch_size:
             yield batch
             batch = []
