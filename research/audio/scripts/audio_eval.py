@@ -46,7 +46,8 @@ prompt, _ = tokenizer.render_conversation({"messages": [{"role": "user", "conten
 prompt = prompt[:-1]  # drop <|assistant_end|>: the model writes the answer from <|assistant_start|>
 
 edits = spoken = 0
-out = open(args.out, "w") if args.out else None
+if args.out:
+    open(args.out, "w").close()  # start empty; each clip appends its own line, so a crash keeps what was scored
 for n, i in enumerate((store.train + store.val)[:args.limit]):
     ids, masks = with_media_slots(prompt, [(prompt.index(user_start) + 1, "audio", store.tokens(i))], bos)
     frames, _ = store.gather([i], device)
@@ -56,8 +57,9 @@ for n, i in enumerate((store.train + store.val)[:args.limit]):
     count = len(words(truth))
     edits += word_error_rate(truth, said) * count
     spoken += count
-    if out:
-        out.write(json.dumps({"clip": i, "truth": truth, "said": said}) + "\n")
+    if args.out:
+        with open(args.out, "a") as out:
+            out.write(json.dumps({"clip": i, "truth": truth, "said": said}) + "\n")
     if n < 5 or n % 100 == 0:
         print(f"{n:4d} | WER so far {100 * edits / spoken:.1f}% | truth {truth[:90]!r}\n     | said  {said[:90]!r}", flush=True)
 print(f"WER {100 * edits / spoken:.1f}% over {n + 1} clips, {spoken} words ({args.prompt!r})")

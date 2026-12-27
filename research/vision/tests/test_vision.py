@@ -2,6 +2,7 @@
 # Run through the overlay so nanochat is his typed copy plus vision.py:
 #     python -m research.run vision pytest -q <absolute path to this folder>
 import json
+import os
 
 import numpy as np
 import pytest
@@ -219,3 +220,35 @@ def test_the_same_example_in_two_folders_gets_one_id(tmp_path):
             (folder / f"texts_{shard:05d}.json").write_text(json.dumps(turns))
     store = FeatureStore([tmp_path / "one", tmp_path / "two"])
     assert store.ids[0] == store.ids[4] and store.ids[0] != store.ids[1]
+
+
+def test_room_left_counts_the_windows_drive_and_the_cushion(tmp_path):
+    from collections import namedtuple
+
+    from nanochat.vision import room_left_gb
+    Usage = namedtuple("Usage", "total used free")
+    free = {str(tmp_path): 600e9, "/mnt/c": 40e9}  # WSL's own disk claims 600 GB; the drive under it has 40
+    usage = lambda p: Usage(0, 0, free.get(p, 600e9))
+    room = room_left_gb([str(tmp_path)], cushion_gb=30, usage=usage, host="/mnt/c" if os.path.exists("/mnt/c") else str(tmp_path))
+    assert round(room) == (10 if os.path.exists("/mnt/c") else 570)
+
+
+def test_room_left_takes_the_tightest_path(tmp_path):
+    from collections import namedtuple
+
+    from nanochat.vision import room_left_gb
+    Usage = namedtuple("Usage", "total used free")
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    free = {str(a): 100e9, str(b): 35e9}
+    room = room_left_gb([str(a), str(b)], cushion_gb=30, usage=lambda p: Usage(0, 0, free[p]), host=str(a))
+    assert round(room) == 5
+
+
+def test_fit_iterations_stops_before_any_kind_runs_out():
+    from nanochat.vision import fit_iterations
+    plan = ["audio", "text", "audio", "audio", "text", "audio", "audio", "audio"]  # 2 rows per iteration
+    assert fit_iterations(plan, 2, {"audio": 3, "text": 9}) == 2  # the 4th audio row is row 6, in iteration 3
+    assert fit_iterations(plan, 2, {"audio": 99, "text": 99}) == 4
+    assert fit_iterations(plan, 2, {"audio": 0, "text": 9}) == 0

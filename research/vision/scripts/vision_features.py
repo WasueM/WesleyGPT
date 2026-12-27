@@ -24,6 +24,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import torch
 from huggingface_hub import HfApi, HfFileSystem
+from nanochat.vision import CUSHION_EXIT, room_left_gb
 from PIL import Image
 
 from nanochat.common import autodetect_device_type, get_base_dir
@@ -111,6 +112,9 @@ def flush_shard():
     texts.clear()
 
 
+if room_left_gb([out_dir]) < 1:
+    print(f"no room above the disk cushion: not starting (have {done} images)", flush=True)
+    raise SystemExit(CUSHION_EXIT)
 for pair in rows():
     batch.append(pair)
     done += 1
@@ -118,10 +122,16 @@ for pair in rows():
         flush_batch()
     if len(texts) >= args.shard_size or (done == args.limit and texts):
         flush_shard()
+        if room_left_gb([out_dir]) < 1:  # checked right after a whole shard, so a stop never leaves half a shard
+            print(f"stopping at the disk cushion after {done} images: less than 1 GB left above it", flush=True)
+            break
     if done == args.limit:
         break
 if batch:
     flush_batch()
 if texts:
     flush_shard()
+cushion_stop = room_left_gb([out_dir]) < 1 and done < args.limit
 print(f"wrote {done} images of {grid}x{grid} patches x {vision_dim} to {out_dir}")
+if cushion_stop:
+    raise SystemExit(CUSHION_EXIT)

@@ -43,8 +43,10 @@ from nanochat.vision import (
     FeatureStore,
     check_one_pass,
     example_id,
+    fit_iterations,
     fresh,
     read_ledger,
+    room_left_gb,
     stream_tokens,
     write_ledger,
 )
@@ -66,6 +68,7 @@ parser.add_argument("--text-tasks", default="smoltalk,mmlu,gsm8k", help="the tex
 parser.add_argument("--llm-lr-scale", type=float, default=0.2, help="GPT learning rates as a fraction of pretraining's; low, because the model is already an assistant")
 parser.add_argument("--lr", type=float, default=-1, help="audio projector learning rate (-1 = 1e-3 / 3e-4 for stage 1 / 2)")
 parser.add_argument("--num-iterations", type=int, default=300)
+parser.add_argument("--fit-iterations", type=int, default=0, help="1 = when one pass of fresh data is short, cut --num-iterations to fit it instead of refusing")
 parser.add_argument("--warmup-ratio", type=float, default=0.05)
 parser.add_argument("--device-batch-size", type=int, default=4, help="rows per forward pass; lower it if memory runs out")
 parser.add_argument("--grad-accum", type=int, default=8, help="forward passes per optimizer step")
@@ -188,11 +191,22 @@ if image_fraction:
 weights = {"audio": 1 - text_fraction - image_fraction, "text": text_fraction, "image": image_fraction}
 kinds = list(makers)
 row_rng = random.Random(0)
-plan = [row_rng.choices(kinds, [weights[k] for k in kinds])[0] for _ in range(args.num_iterations * args.grad_accum * args.device_batch_size)]
+rows_per_iteration = args.grad_accum * args.device_batch_size
+plan = [row_rng.choices(kinds, [weights[k] for k in kinds])[0] for _ in range(args.num_iterations * rows_per_iteration)]
+if args.fit_iterations:
+    have = {kind: sum(1 for _ in make()) for kind, make in makers.items()}
+    fit = fit_iterations(plan, rows_per_iteration, have)
+    assert fit > 0, f"not one step of fresh data: one pass gives {have}"
+    if fit < args.num_iterations:
+        print0(f"one pass of fresh data covers {fit:,} of the {args.num_iterations:,} steps asked for ({have}); training {fit:,}")
+        args.num_iterations = fit
+        plan = plan[:fit * rows_per_iteration]
 need = collections.Counter(plan)
 check_one_pass(makers, need)
 shown.clear()  # the check pulled every stream once; only training counts
 print0("every example is shown at most once; this run takes " + ", ".join(f"{need[k]:,} {k} rows" for k in kinds))
+room = room_left_gb([get_base_dir()])
+assert room > 3, f"only {room:.1f} GB above the disk cushion: free space before training, or the checkpoint save fails at the end"
 streams = {kind: make() for kind, make in makers.items()}
 plan = iter(plan)
 tokens_per_step = args.device_batch_size * args.grad_accum * seq_len

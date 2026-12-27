@@ -9,11 +9,13 @@ Text-only calls never touch the hooks, so a text-only forward is bit-identical t
 Arm A of wesley/TODO.md: the image vectors come from a frozen SigLIP 2 (computed once by
 scripts/vision_features.py), and the Projector below is the only new part that trains.
 """
+import collections
 import glob
 import hashlib
 import itertools
 import json
 import os
+import shutil
 from contextlib import contextmanager, nullcontext
 
 import numpy as np
@@ -334,3 +336,29 @@ def fresh(indices, ids, seen):
             keep.append(i)
             taken.add(ids[i])
     return keep
+
+
+# --- the disk cushion: training data never fills the drive ---
+# On 2026-12-26 feature extraction filled the PC's C: drive; WSL froze and Windows came back unable to sign in.
+DISK_CUSHION_GB = 30
+CUSHION_EXIT = 3  # an extractor's exit code for "stopped at the cushion, every shard written is whole"
+
+
+def room_left_gb(paths, cushion_gb=None, usage=shutil.disk_usage, host="/mnt/c"):
+    """GB that can still be written before the tightest of paths reaches the cushion (env DISK_CUSHION_GB, default
+    30). Under WSL the Linux disk reports its 1 TB ceiling, not the Windows drive its file lives on, so host
+    (/mnt/c) is always counted when it exists."""
+    cushion = float(os.environ.get("DISK_CUSHION_GB", DISK_CUSHION_GB)) if cushion_gb is None else cushion_gb
+    paths = [p for p in [*paths, host] if os.path.exists(p)]
+    assert paths, "room_left_gb needs at least one existing path"
+    return min(usage(p).free for p in paths) / 1e9 - cushion
+
+
+def fit_iterations(plan, rows_per_iteration, have):
+    """The most whole iterations of plan (one kind per row) that never take more rows of a kind than have holds."""
+    used = collections.Counter()
+    for i, kind in enumerate(plan):
+        used[kind] += 1
+        if used[kind] > have.get(kind, 0):
+            return i // rows_per_iteration
+    return len(plan) // rows_per_iteration

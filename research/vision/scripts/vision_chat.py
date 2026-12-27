@@ -33,7 +33,10 @@ parser.add_argument("--device-type", default="cpu")
 parser.add_argument("--top-k", type=int, default=50)
 args = parser.parse_args()
 
-from transformers import AutoImageProcessor, SiglipVisionModel  # after argparse so --help works without it
+from transformers import (  # after argparse so --help works without it
+    AutoImageProcessor,
+    SiglipVisionModel,
+)
 
 _, _, _, _, device = compute_init(args.device_type)
 if device.type != "cuda":
@@ -107,5 +110,5 @@ for raw in sys.stdin:
     try:
         for line in reply(json.loads(raw)):
             send(line)
-    except Exception as error:  # one bad request must not take the worker down; the API shows the message
+    except Exception as error:  # noqa: BLE001 - one bad request must not take the worker down; the API shows the message
         send({"error": f"{type(error).__name__}: {error}"})

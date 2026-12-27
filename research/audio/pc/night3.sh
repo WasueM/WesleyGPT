@@ -6,6 +6,7 @@
 #   1. ledgers for the two checkpoints e5 starts from, made before ledgers existed
 #   2. new images and clips, from rows no earlier extraction took (images and audio at once: neither fills the GPU)
 #   3. train e5, then score it on the same 500 test clips
+# Extraction stops at the disk cushion (30 GB free on C:); e5 then trains as many steps as its fresh data covers.
 set -uo pipefail
 export PATH=$HOME/.local/bin:$PATH PYTORCH_ALLOC_CONF=expandable_segments:True PYTHONUNBUFFERED=1
 export NANOCHAT_BASE_DIR=$HOME/.cache/nanochat-mine
@@ -31,7 +32,9 @@ extract() {  # $1 folder, then the extraction command
   [ -f "$out/.done" ] && return 0
   for try in 1 2 3 4 5; do
     say "features -> $out (try $try)"  # a retry resumes after the last whole shard
-    "$@" --out "$out" && { touch "$out/.done"; return 0; }
+    "$@" --out "$out"; local code=$?
+    [ $code = 0 ] && { touch "$out/.done"; return 0; }
+    [ $code = 3 ] && { say "features -> $out stopped at the disk cushion; training fits to the data it has"; return 3; }
     sleep 60
   done
   say "features -> $out failed 5 times"; return 1
@@ -55,19 +58,22 @@ sounds() {
 images > "$N/e5-images.log" 2>&1 & a=$!
 speech > "$N/e5-speech.log" 2>&1 & b=$!
 sounds > "$N/e5-sounds.log" 2>&1 & c=$!
-for pid in $a $b $c; do wait $pid || { say "features failed (see $N/e5-*.log)"; exit 1; }; done
+for pid in $a $b $c; do wait $pid; code=$?; [ $code = 0 ] || [ $code = 3 ] || { say "features failed (see $N/e5-*.log)"; exit 1; }; done
 
 # 3. e2's folders first, in e2's order: the held-out rows come from the first folders, so the losses compare. The
 #    ledger drops the clips stage 1's ears trained on from training; their held-out files still measure.
 name=d12-joint-e5-once out=$A/chatsft_checkpoints/d12-joint-e5-once
 if ! ls "$out"/model_*.pt >/dev/null 2>&1; then
   say "train $name"
+  # a folder the cushion stopped before its second shard has nothing to train on (its last shard is held out)
+  usable() { for d in "$@"; do n=$(ls "$d"/feats_*.npy 2>/dev/null | wc -l); [ "$n" -ge 2 ] && echo "$d" || say "skipping $d: $n shards" >&2; done; }
+  mapfile -t images < <(usable "$I/vqav2" "$I/LLaVA_Instruct_150K" "$I/vqav2-2" "$I/LLaVA_Instruct_150K-2" "$I/sharegpt4v(coco)-2" "$I/localized_narratives-2")
+  mapfile -t clips < <(usable "$F/librispeech-train.clean.100" "$F/audiocaps-train" "$F/librispeech-train.clean.360" "$F/audiocaps-train-2" \
+    "$F/librispeech-train.clean.360-2" "$F/librispeech-train.other.500" "$F/librispeech-train.clean.100-2" "$F/audiocaps-train-3" "$F/peoples-clean")
   $R scripts.audio_train --checkpoint-dir "$V/base_checkpoints/d12-vision" --train-llm 1 --ears "$S1/ears.pt" \
-    --image-features "$I/vqav2" "$I/LLaVA_Instruct_150K" "$I/vqav2-2" "$I/LLaVA_Instruct_150K-2" "$I/sharegpt4v(coco)-2" "$I/localized_narratives-2" \
-    --audio-features "$F/librispeech-train.clean.100" "$F/audiocaps-train" "$F/librispeech-train.clean.360" "$F/audiocaps-train-2" \
-      "$F/librispeech-train.clean.360-2" "$F/librispeech-train.other.500" "$F/librispeech-train.clean.100-2" "$F/audiocaps-train-3" "$F/peoples-clean" \
+    --image-features "${images[@]}" --audio-features "${clips[@]}" \
     --device-batch-size 2 --grad-accum 16 --eval-every 50 --eval-rows 16 --tag "$name" \
-    --text-fraction 0.4 --image-fraction 0.3 --llm-lr-scale 0.8 --num-iterations 3200 > "$N/$name.log" 2>&1 \
+    --text-fraction 0.4 --image-fraction 0.3 --llm-lr-scale 0.8 --num-iterations 3200 --fit-iterations 1 > "$N/$name.log" 2>&1 \
     || { say "train $name FAILED (see $N/$name.log)"; exit 1; }
 fi
 if [ ! -f "$N/$name.wer.log" ]; then
