@@ -24,7 +24,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import torch
 from huggingface_hub import HfApi, HfFileSystem
-from nanochat.vision import CUSHION_EXIT, room_left_gb
+from nanochat.vision import CUSHION_EXIT, room_left_gb, save_shard
 from PIL import Image
 
 from nanochat.common import autodetect_device_type, get_base_dir
@@ -103,9 +103,7 @@ def flush_batch():
 
 def flush_shard():
     global shard
-    np.save(os.path.join(out_dir, f"feats_{shard:05d}.npy"), np.concatenate(feats))
-    with open(os.path.join(out_dir, f"texts_{shard:05d}.json"), "w") as f:
-        json.dump(texts, f)
+    save_shard(os.path.join(out_dir, f"feats_{shard:05d}.npy"), np.concatenate(feats), os.path.join(out_dir, f"texts_{shard:05d}.json"), texts)
     print(f"shard {shard}: {len(texts)} images, {done}/{args.limit} total", flush=True)
     shard += 1
     feats.clear()

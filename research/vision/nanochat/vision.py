@@ -362,3 +362,22 @@ def fit_iterations(plan, rows_per_iteration, have):
         if used[kind] > have.get(kind, 0):
             return i // rows_per_iteration
     return len(plan) // rows_per_iteration
+
+
+def save_shard(feats_path, feats, json_path, items):
+    """Write one shard whole or not at all: each file goes under a temporary name and is renamed into place, feats
+    first, so the JSON a resume counts exists only beside complete features. A full disk on 2026-12-26 left a half
+    feats file next to a whole JSON, and training crashed on it a day later."""
+    written = []
+    try:
+        for path, write in ((feats_path, lambda f: np.save(f, feats)), (json_path, lambda f: f.write(json.dumps(items).encode()))):
+            with open(path + ".part", "wb") as f:
+                write(f)
+            written.append(path + ".part")
+        for part in written:
+            os.replace(part, part[:-len(".part")])
+    except BaseException:
+        for part in [*written, feats_path + ".part", json_path + ".part"]:
+            if os.path.exists(part):
+                os.remove(part)
+        raise

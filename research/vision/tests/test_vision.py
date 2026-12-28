@@ -252,3 +252,19 @@ def test_fit_iterations_stops_before_any_kind_runs_out():
     assert fit_iterations(plan, 2, {"audio": 3, "text": 9}) == 2  # the 4th audio row is row 6, in iteration 3
     assert fit_iterations(plan, 2, {"audio": 99, "text": 99}) == 4
     assert fit_iterations(plan, 2, {"audio": 0, "text": 9}) == 0
+
+
+def test_save_shard_is_whole_or_absent(tmp_path, monkeypatch):
+    from nanochat.vision import save_shard
+    save_shard(str(tmp_path / "feats_00000.npy"), np.ones((3, 2), np.float16), str(tmp_path / "texts_00000.json"), [1, 2, 3])
+    assert np.load(tmp_path / "feats_00000.npy").shape == (3, 2)
+    assert json.loads((tmp_path / "texts_00000.json").read_text()) == [1, 2, 3]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["feats_00000.npy", "texts_00000.json"]
+
+    def full_disk(file, arr):
+        file.write(b"half")
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(np, "save", full_disk)
+    with pytest.raises(OSError):
+        save_shard(str(tmp_path / "feats_00001.npy"), np.ones(4), str(tmp_path / "texts_00001.json"), [4])
+    assert not any(p.name.startswith(("feats_00001", "texts_00001")) for p in tmp_path.iterdir())  # a failed write leaves nothing a resume would count

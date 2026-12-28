@@ -32,7 +32,7 @@ from nanochat.audio import (
     decode_audio,
     sentence,
 )
-from nanochat.vision import CUSHION_EXIT, room_left_gb
+from nanochat.vision import CUSHION_EXIT, room_left_gb, save_shard
 
 from nanochat.common import autodetect_device_type, get_base_dir
 
@@ -113,9 +113,7 @@ if done:
 
 def flush_shard():
     global shard
-    np.save(os.path.join(out_dir, f"feats_{shard:05d}.npy"), np.concatenate(feats))
-    with open(os.path.join(out_dir, f"clips_{shard:05d}.json"), "w") as f:
-        json.dump(clips, f)
+    save_shard(os.path.join(out_dir, f"feats_{shard:05d}.npy"), np.concatenate(feats), os.path.join(out_dir, f"clips_{shard:05d}.json"), clips)
     print(f"shard {shard}: {len(clips)} clips, {done}/{args.limit} total, {seconds / 3600:.1f} h of audio, {skipped} too long", flush=True)
     shard += 1
     feats.clear()
