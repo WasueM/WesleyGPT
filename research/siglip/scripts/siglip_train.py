@@ -103,7 +103,8 @@ if args.resume:
     model.load_state_dict(checkpoint["model"])
     for optimizer, state in zip(optimizers, torch.load(os.path.join(out_dir, "optim.pt"), map_location=device)):
         optimizer.load_state_dict(state)
-    step, planned = checkpoint["step"], checkpoint["num_iterations"]  # keep the first run's schedule
+    step = checkpoint["step"]
+    planned = checkpoint["num_iterations"] if args.num_iterations < 0 else args.num_iterations  # the first run's schedule unless told otherwise
     shown = read_ledger([out_dir])["ids"]  # the ledger is written before the model, so it never misses a pair the model saw
     print0(f"resuming at step {step:,}, {len(shown):,} pairs already shown")
 

@@ -33,7 +33,8 @@ generating new variants, never by repeating.
    the chat model leans on question priors. Next: a test set where priors fail, and the chat_cli image path.
 2. **Our own SigLIP-style encoder, from scratch on the 3060:** ViT-S/16, sigmoid (SigLIP) loss,
    Wesley's GPT blocks as the text tower, CC3M captions. Freeze it and attach it exactly like arm 1,
-   so the only change is whose encoder it is.
+   so the only change is whose encoder it is. Built and CPU-smoke-tested 2026-12-28, not yet run at
+   size; section "Our own image encoder" below.
 3. **A d12 that sees images from the start of pretraining**, against the bolt-on d12 from step 1.
 4. **The other image arms:** in-fusion (arm 2), arm 2 distilled from arm 1 (arm 3), and the raw-patch
    linear control. Section below.

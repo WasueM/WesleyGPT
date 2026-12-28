@@ -43,16 +43,20 @@ processor = AutoProcessor.from_pretrained(args.encoder)
 model = AutoModel.from_pretrained(args.encoder).to(device).eval()
 
 
+def pooled(out):
+    return out if torch.is_tensor(out) else out.pooler_output  # transformers 5 returns the whole output, not the embedding
+
+
 @torch.no_grad()
 def images(pixels):
     batch = processor(images=[Image.fromarray(p) for p in pixels.numpy()], return_tensors="pt")["pixel_values"].to(device)
-    return model.get_image_features(pixel_values=batch)
+    return pooled(model.get_image_features(pixel_values=batch))
 
 
 @torch.no_grad()
 def texts(captions):
     batch = processor(text=list(captions), padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
-    return model.get_text_features(input_ids=batch["input_ids"])
+    return pooled(model.get_text_features(input_ids=batch["input_ids"]))
 
 
 opener = functools.partial(open_hub_file, args.dataset)
