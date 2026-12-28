@@ -197,8 +197,10 @@ def retrying(fn, what, tries=5, wait=30):
 
 
 def open_hub_file(repo, name):
-    from huggingface_hub import HfFileSystem
-    return HfFileSystem().open(f"datasets/{repo}/{name}", "rb", block_size=8 << 20)
+    """One plain HTTP stream per shard. On the home PC (2026-12-28) this read 8.1 MB/s where HfFileSystem's ranged
+    block reads managed 0.6 MB/s, every block a new request that the flaky connection could reset."""
+    import urllib.request
+    return urllib.request.urlopen(f"https://huggingface.co/datasets/{repo}/resolve/main/{name}", timeout=60)
 
 
 class PairStream(torch.utils.data.IterableDataset):
