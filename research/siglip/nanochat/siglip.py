@@ -142,7 +142,7 @@ def load_image_tower(folder, device):
 def to_pixels(image):
     """A PIL image -> (224, 224, 3) uint8, squashed to the square the way SigLIP 2's processor does."""
     image.draft("RGB", (SIZE, SIZE))  # JPEGs decode at the smallest scale still >= 224, several times faster
-    return np.asarray(image.convert("RGB").resize((SIZE, SIZE), Image.BICUBIC))
+    return np.array(image.convert("RGB").resize((SIZE, SIZE), Image.BICUBIC))
 
 
 def read_tar(fileobj):
@@ -177,7 +177,7 @@ def stream_pairs(shards, open_shard, seen, tries=5, wait=30):
                         given.add(pair_id)
                         yield pair_id, sample["jpg"], sample["txt"].decode("utf-8", "replace").strip()
                 break
-            except (OSError, tarfile.TarError, EOFError) as error:  # the hub's HTTP errors are OSErrors too
+            except Exception as error:  # a dropped connection surfaces as OSError, tarfile, fsspec or httpx errors; a real bug still stops after tries
                 if attempt == tries:
                     raise RuntimeError(f"{shard}: reading failed {tries} times, last with {error!r}") from error
                 print(f"{shard}: {error!r}, reopening ({attempt}/{tries})", flush=True)

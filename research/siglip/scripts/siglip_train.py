@@ -170,7 +170,9 @@ t0, waited, start = time.time(), 0.0, step
 batches = iter(loader)
 while step < num_iterations:
     if step % args.eval_every == 0:
+        t_eval = time.time()
         evaluate(step)
+        t0 += time.time() - t_eval  # the throughput below is training only
     t_wait = time.time()
     batch = next(batches, None)
     if batch is None:
@@ -195,4 +197,5 @@ while step < num_iterations:
     if step % args.save_every == 0:
         save(step)
 evaluate(step)
-save(step)
+if step % args.save_every:
+    save(step)
