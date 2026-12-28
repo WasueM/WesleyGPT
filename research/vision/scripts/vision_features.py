@@ -13,6 +13,7 @@ downloaded whole. Writes <base>/vision_features/<config>/:
 50,000 images at 224px take about 15 GB.
 
 Needs transformers, which the base environment lacks:  uv pip install "transformers>=4.56"
+(not for --encoder <our siglip_train checkpoint folder>, run as vision+siglip, which writes our ViT-S/16's vectors instead)
 """
 import argparse
 import io
@@ -32,7 +33,7 @@ from nanochat.common import autodetect_device_type, get_base_dir
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--dataset", default="HuggingFaceM4/FineVision")
 parser.add_argument("--config", default="localized_narratives", help="FineVision subset: captions such as localized_narratives or sharegpt4v(coco), conversations such as vqav2 or LLaVA_Instruct_150K")
-parser.add_argument("--encoder", default="google/siglip2-base-patch16-224")
+parser.add_argument("--encoder", default="google/siglip2-base-patch16-224", help="a hub model, or a scripts.siglip_train checkpoint folder")
 parser.add_argument("--limit", type=int, default=50_000, help="images to encode")
 parser.add_argument("--skip", type=int, default=0, help="usable rows to pass over first, so a second run of a subset gets new images")
 parser.add_argument("--shard-size", type=int, default=1024, help="images per file; the last file is held out for evaluation")
@@ -41,22 +42,28 @@ parser.add_argument("--device-type", default="", help="cuda|cpu|mps (empty = aut
 parser.add_argument("--out", default="", help="default: <base>/vision_features/<config>")
 args = parser.parse_args()
 
-from transformers import (  # after argparse so --help works without it
-    AutoImageProcessor,
-    SiglipVisionModel,
-)
-
 device = torch.device(autodetect_device_type() if args.device_type == "" else args.device_type)
 out_dir = args.out or os.path.join(get_base_dir(), "vision_features", args.config)
 os.makedirs(out_dir, exist_ok=True)
-processor = AutoImageProcessor.from_pretrained(args.encoder)
-encoder = SiglipVisionModel.from_pretrained(args.encoder, torch_dtype=torch.float16 if device.type == "cuda" else torch.float32).to(device).eval()
+if os.path.isdir(args.encoder):  # our own encoder, a siglip_train checkpoint folder (run as vision+siglip)
+    from nanochat.siglip import load_image_tower, to_pixels
+    tower = load_image_tower(args.encoder, device)
 
+    @torch.no_grad()
+    def encode(images):
+        return tower.patch_features(torch.from_numpy(np.stack([to_pixels(image) for image in images])).to(device)).half().cpu().numpy()
+else:
+    from transformers import (  # after argparse so --help works without it
+        AutoImageProcessor,
+        SiglipVisionModel,
+    )
+    processor = AutoImageProcessor.from_pretrained(args.encoder)
+    encoder = SiglipVisionModel.from_pretrained(args.encoder, torch_dtype=torch.float16 if device.type == "cuda" else torch.float32).to(device).eval()
 
-@torch.no_grad()
-def encode(images):
-    pixels = processor(images=images, return_tensors="pt")["pixel_values"].to(device, encoder.dtype)
-    return encoder(pixel_values=pixels).last_hidden_state.half().cpu().numpy()
+    @torch.no_grad()
+    def encode(images):
+        pixels = processor(images=images, return_tensors="pt")["pixel_values"].to(device, encoder.dtype)
+        return encoder(pixel_values=pixels).last_hidden_state.half().cpu().numpy()
 
 
 def rows():
