@@ -52,8 +52,22 @@ Loose ends: a `chat_cli` path for images; identity/think/stitched sets in the vi
 1. **A, frozen Whisper-small encoder** (MIT), stack 4 frames into 1 (12.5 tokens per second, so 30 s
    costs 375 of 2,048), then an MLP. Falcon3-Audio (arXiv 2509.07526) got a competitive 1B model this
    way on under 30K hours of public audio, one stage, plain projector.
-2. **C, our own ~30M Conformer**, trained with CTC on LibriSpeech, then frozen: the audio twin of
-   roadmap step 2. Qwen3-Omni's AuT (2509.17765) is the same recipe at 20M hours.
+   Done: e5 (once-only joint run, 2026-12-28) is live; WER 5.3%. It only transcribes and captions:
+   every audio example was one clip + one of 8 fixed prompts, never with an image or a follow-up,
+   so "what does the speaker want?" gets a transcript. Whisper keeps the words and drops the tone.
+2. **C, our own audio encoder from scratch** — Wesley chose the deep-audio version (2026-12-28), so
+   tone and sound effects are the point, not just words. A CTC-only encoder would be as tone-deaf as
+   Whisper, so the training objective changes, in this order:
+   1. **Self-supervised pretraining:** mask spectrogram patches and predict them (BEATs / AudioMAE
+      style) on AudioSet (~2M clips, every kind of sound) plus speech. This keeps tone, music, noise.
+   2. **Contrastive clip-text matching** (CLAP style, the audio twin of SigLIP) on AudioCaps, Clotho.
+   3. **Reasoning data for the d12, not just labels:** sound-question sets (Clotho-AQA style),
+      emotion (CREMA-D, RAVDESS: check licences), and **synthetic questions** the home Qwen4 writes
+      about transcripts we already have ("what does the speaker want?", "summarize").
+      This step also works with today's Whisper ears: a cheap first experiment.
+   4. **Mixed-sense examples:** a photo plus a clip in one example ("does this sound match?").
+   Measure: WER, held-out audio QA, an emotion probe, VIG-style real/silence/shuffled gaps.
+   Qwen3-Omni's AuT (2509.17765) trains its encoder at 20M hours; ours is the 3060 version.
 3. **Control, encoder-free:** raw 40 ms chunks (640 samples) through one linear layer, Gemma 4 12B's
    design (2607.02770). Probes show its first ~quarter of layers become an implicit encoder
    (2610.24239, 2611.20954); a 12-layer model probably can't spare that. Mel-LLM (2606.10231) is the
