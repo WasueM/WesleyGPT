@@ -115,15 +115,9 @@ def test_the_shipped_registry_runs_the_d12_that_sees_and_hears_as_a_worker():
     assert "research.run vision+audio scripts.omni_chat --checkpoint-dir /a" in omni["command"]
 
 
-def test_the_shipped_registry_offers_gemma_with_ears():
-    models = {m["id"]: m for m in load_registry(api.REGISTRY, SHIPPED_ENV)}
-    assert models["gemma-4-e2b"]["family"] == "gemma"
-    assert "audio" in models["gemma-4-e2b"]["modalities"]
-
-
-def test_the_shipped_registry_loads():
+def test_the_shipped_registry_serves_only_wesleys_own_d12s():
     models = load_registry(api.REGISTRY, SHIPPED_ENV)
-    assert {m["id"] for m in models} >= {"qwen3.5-2b", "wesleyqwen-full", "wesleyqwen-lora", "wesleyqwen-qlora"}
+    assert [m["id"] for m in models] == ["wesleygpt-d12-vision", "wesleygpt-d12-vision-audio"]
 
 
 # --- chat requests ------------------------------------------------------------------------------
