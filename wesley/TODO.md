@@ -43,6 +43,64 @@ generating new variants, never by repeating.
 
 Loose ends: a `chat_cli` path for images; identity/think/stitched sets in the vision chat mix.
 
+## Our own image encoder (roadmap step 2, built 2026-12-28)
+
+**What:** `research/siglip/` (run stacked as `vision+siglip`). Image tower: ViT-S/16 at 224px, 12 blocks,
+384 wide, 6 heads, 21.8M parameters, no CLS token, mean-pooled for the matching vector. Its 14x14 grid of
+patch vectors is what the Projector reads, so the 2x2 merge still makes 49 tokens. Text tower: a 6-layer,
+384-wide copy of Wesley's GPT with the d12's tokenizer (65,536 ids), read at each caption's last token;
+111M parameters, but 100M of that is lookup tables, so it costs little compute. Loss: SigLIP's sigmoid
+loss, temperature 10 and bias -10 to start, both learned. Muon for block matrices, AdamW for the rest
+(as `mine/`), 500 warmup steps then cosine, bf16 compute on the 3060.
+
+**Data:** `pixparse/cc3m-wds`, 576 tars holding 2,905,954 image-caption pairs with the JPEGs inside
+(280 GB, about 91 KB a pair). Licence: Conceptual Captions' own ("may be freely used for any purpose",
+credit Google); the images stay their owners' copyright, so never re-host them. Streamed one HTTP
+connection per tar, decoded in 8 worker processes, never written to disk. Held out: the first 1,000
+pairs of its validation split (13,443 pairs, never trained on) for retrieval recall@1/5, and 1,000
+Imagenette validation photos (`frgfm/imagenette`, Apache 2.0) for zero-shot "a photo of a {class}.".
+Once-only: every pair's id goes into `data_used.json`, a repeat stops the run, and the step count is
+fitted to the fresh pairs left (98% of the count, since a few web images fail to decode).
+
+**SigLIP 2 base/16 on the same held-out data** (`scripts.siglip_reference`, CPU, 2026-12-28):
+image->text R@1 0.679 R@5 0.866, text->image R@1 0.675 R@5 0.848, zero-shot Imagenette 0.994.
+Expect ours far below: SigLIP 2 saw about 10B pairs, we see 2.9M once.
+
+**Time for one pass of CC3M at batch 256 (11,124 steps)**, estimated, not measured on the GPU:
+- GPU: about 30 GFLOP per pair (27.6 image, 2.6 text), 8.8e16 for the pass. The d12 trains at 24.7
+  TFLOP/s on the 3060 (27.1k tok/s x its 9.1e8 FLOP per token); a 384-wide ViT will use the card less
+  well, so 1-2.5 h if the data keeps up.
+- Decoding: 442 pairs/s per worker on the PC (measured), so 8 workers give ~3,500/s, far above need.
+- **Download is the limit:** the GPU wants 330-800 pairs/s, 30-75 MB/s. Measured 2026-12-28 on the PC,
+  while an HF upload was also running: 8.1 MB/s for one stream, about 7 MB/s total for four. At 8 MB/s
+  the pass takes **~9-10 h** (280 GB / 8 MB/s). Re-measure with the upload finished; at 30 MB/s or more
+  it is GPU-bound again.
+- GPU memory at batch 256 is a guess (~8 GB of activations): if it runs out, `--batch-size 128`.
+
+**Launch** (on the PC, after `gpu-borrow -Minutes 720 -Who siglip`, with nothing else on the GPU):
+
+    cd ~/research && export NANOCHAT_BASE_DIR=$HOME/.cache/nanochat-mine PYTHONUNBUFFERED=1
+    R=".venv/bin/python -u -m research.run vision+siglip"
+    $R scripts.siglip_train --tag siglip-s16 2>&1 | tee -a ~/siglip-s16.log            # one pass, saves every 1,000 steps
+    $R scripts.siglip_train --tag siglip-s16 --resume 1 2>&1 | tee -a ~/siglip-s16.log # after a crash: skips every pair already shown
+
+A resume re-downloads the tars it already read (it skips their pairs without decoding them). Then attach
+it like arm 1, with `<s>` = `$HOME/.cache/nanochat-mine-research/vision+siglip`:
+
+    for c in localized_narratives "sharegpt4v(coco)" vqav2 LLaVA_Instruct_150K; do
+      $R scripts.vision_features --encoder <s>/siglip_checkpoints/siglip-s16 --config "$c" --limit 25000 --out <s>/vision_features/$c; done   # ~15 GB: 384 wide, half SigLIP 2's
+    # then the three scripts.vision_train steps of "Arm 1 built" below, with $R as above and --features from <s>/vision_features
+
+For a fair comparison start from the same base d12 arm 1 did. It has no `data_used.json` yet, so
+`vision_train` refuses it until `scripts.seed_ledger --out <base d12> --pretraining-files <n>` writes one.
+A checkpoint that already went through arm 1 (d12-vision) holds the first localized_narratives and
+sharegpt4v images in its ledger and refuses them; the smoke test hit exactly that refusal.
+
+Smoke-tested on the PC's CPU (2026-12-28): 4 steps at batch 16 and 3 at batch 32 with 4 workers, save,
+resume (ledger 96 ids, 96 unique), features from our checkpoint (32 x 196 x 384, grid 14), 2 steps of
+`vision_train` stage 1 on those features with no code change, and SigLIP 2's reference numbers above.
+Not run on the GPU.
+
 ## Audio in (researched 2026-12-22)
 
 **Question:** how should the d12 get ears? Same seam as images: placeholder ids plus a hook on
