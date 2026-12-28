@@ -184,6 +184,18 @@ def stream_pairs(shards, open_shard, seen, tries=5, wait=30):
                 time.sleep(wait)
 
 
+def retrying(fn, what, tries=5, wait=30):
+    """fn() again after a network error, up to tries times: the home connection drops hub requests now and then."""
+    for attempt in range(1, tries + 1):
+        try:
+            return fn()
+        except Exception as error:  # as in stream_pairs: network errors come in several types; the last one is raised
+            if attempt == tries:
+                raise RuntimeError(f"{what}: failed {tries} times, last with {error!r}") from error
+            print(f"{what}: {error!r}, trying again ({attempt}/{tries})", flush=True)
+            time.sleep(wait)
+
+
 def open_hub_file(repo, name):
     from huggingface_hub import HfFileSystem
     return HfFileSystem().open(f"datasets/{repo}/{name}", "rb", block_size=8 << 20)
@@ -232,7 +244,7 @@ def take_pairs(shards, open_shard, n):
 def hub_shards(repo, split):
     """(file names, pairs in each) of a pixparse-style webdataset repo, from its _info.json."""
     from huggingface_hub import hf_hub_download
-    with open(hf_hub_download(repo, "_info.json", repo_type="dataset")) as f:
+    with open(retrying(lambda: hf_hub_download(repo, "_info.json", repo_type="dataset"), f"{repo} _info.json")) as f:
         info = json.load(f)["splits"][split]
     return info["filenames"], info["shard_lengths"]
 
@@ -244,9 +256,9 @@ def imagenette(n):
     """n held-out Imagenette photos spread evenly over its 3,925 (the file is sorted by class) -> (pixels, labels, class names)."""
     import pyarrow.parquet as pq
     from huggingface_hub import HfFileSystem
-    parquet = pq.ParquetFile(HfFileSystem().open(f"datasets/{IMAGENETTE[0]}/{IMAGENETTE[1]}"))
+    parquet = retrying(lambda: pq.ParquetFile(HfFileSystem().open(f"datasets/{IMAGENETTE[0]}/{IMAGENETTE[1]}")), "Imagenette")
     names = json.loads(parquet.schema_arrow.metadata[b"huggingface"])["info"]["features"]["label"]["names"]
-    table = parquet.read(columns=["image", "label"])
+    table = retrying(lambda: parquet.read(columns=["image", "label"]), "Imagenette")
     rows = np.linspace(0, table.num_rows - 1, n).round().astype(int)
     images, labels = table.column("image").to_pylist(), table.column("label").to_pylist()
     pixels = np.stack([to_pixels(Image.open(io.BytesIO(images[r]["bytes"]))) for r in rows])
