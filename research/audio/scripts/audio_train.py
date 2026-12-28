@@ -40,6 +40,7 @@ from nanochat.audio import (
     with_media_slots,
 )
 from nanochat.vision import (
+    SAVE_RESERVE_GB,
     Eyes,
     FeatureStore,
     check_one_pass,
@@ -208,7 +209,7 @@ check_one_pass(makers, need)
 shown.clear()  # the check pulled every stream once; only training counts
 print0("every example is shown at most once; this run takes " + ", ".join(f"{need[k]:,} {k} rows" for k in kinds))
 room = room_left_gb([get_base_dir()])
-assert room > 3, f"only {room:.1f} GB above the disk cushion: free space before training, or the checkpoint save fails at the end"
+assert room > SAVE_RESERVE_GB - 1, f"only {room:.1f} GB above the disk cushion: free space before training, or the checkpoint save fails at the end"
 streams = {kind: make() for kind, make in makers.items()}
 plan = iter(plan)
 tokens_per_step = args.device_batch_size * args.grad_accum * seq_len

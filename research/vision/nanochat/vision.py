@@ -341,6 +341,7 @@ def fresh(indices, ids, seen):
 # --- the disk cushion: training data never fills the drive ---
 # On 2026-12-26 feature extraction filled the PC's C: drive; WSL froze and Windows came back unable to sign in.
 DISK_CUSHION_GB = 30
+SAVE_RESERVE_GB = 4  # extractors stop with this much above the cushion still free, so the trainer's save always fits
 CUSHION_EXIT = 3  # an extractor's exit code for "stopped at the cushion, every shard written is whole"
 
 

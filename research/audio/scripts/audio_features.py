@@ -32,7 +32,7 @@ from nanochat.audio import (
     decode_audio,
     sentence,
 )
-from nanochat.vision import CUSHION_EXIT, room_left_gb, save_shard
+from nanochat.vision import CUSHION_EXIT, SAVE_RESERVE_GB, room_left_gb, save_shard
 
 from nanochat.common import autodetect_device_type, get_base_dir
 
@@ -131,7 +131,7 @@ def batches():
         yield batch
 
 
-if room_left_gb([out_dir]) < 1:
+if room_left_gb([out_dir]) < SAVE_RESERVE_GB:
     print(f"no room above the disk cushion: not starting (have {done} clips)", flush=True)
     raise SystemExit(CUSHION_EXIT)
 with ThreadPoolExecutor(8) as pool:  # ffmpeg runs as its own process, so threads decode in parallel
@@ -150,12 +150,12 @@ with ThreadPoolExecutor(8) as pool:  # ffmpeg runs as its own process, so thread
                 flush_shard()
         if done == args.limit:
             break
-        if not clips and room_left_gb([out_dir]) < 1:  # checked between whole shards, so a stop never leaves half a shard
-            print(f"stopping at the disk cushion after {done} clips: less than 1 GB left above it", flush=True)
+        if not clips and room_left_gb([out_dir]) < SAVE_RESERVE_GB:  # checked between whole shards, so a stop never leaves half a shard
+            print(f"stopping at the disk cushion after {done} clips: less than {SAVE_RESERVE_GB} GB left above it, kept for the trainer's save", flush=True)
             break
 if clips:
     flush_shard()
-cushion_stop = room_left_gb([out_dir]) < 1 and done < args.limit
+cushion_stop = room_left_gb([out_dir]) < SAVE_RESERVE_GB and done < args.limit
 print(f"wrote {done} clips ({seconds / 3600:.1f} h) of {whisper.audio_dim}-wide frames to {out_dir}")
 if cushion_stop:
     raise SystemExit(CUSHION_EXIT)
