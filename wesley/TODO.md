@@ -60,6 +60,13 @@ Status words: DONE, RUNNING, QUEUED (in jobs.txt), NEXT (agreed, not built), LAT
    matter here: their memory stays flat, so only the 1-in-4 attention layers grow a cache (about 3 GB at 256K for
    Qwen's shape). On the 3060 the limit is training memory per sequence, not inference. Needs long-context
    evals (needle-in-a-haystack, RULER-style) and long documents that are fresh under the once-only rule.
+   **Compute (estimate, 2026-12-29):** about 360M block parameters (d12 has 85M) on about 16B fresh tokens
+   (20 per parameter, about 400 ClimbMix files against d12's 40) is roughly 40x d12's 23 h: about 5-6 weeks on
+   the 3060, before the long-context stage. Ways down: fewer tokens (8B, about 3 weeks), or rented GPUs (one
+   8xH100 node for most of a day, a few hundred dollars). Wesley's call.
+   **Ready for it when:** 5 and 6 have answered which pieces and what size; the tokenizer is chosen with the
+   reserved special tokens; the long-context plan and evals exist; our image and audio encoders have beaten or
+   matched SigLIP 2 / Whisper (items 3 and 10), or we keep the borrowed ones for the first long run.
 
 **Audio**
 8. DONE 2026-12-28: e5, frozen Whisper ears, once-only joint run, live on MangumHub; WER 5.3%. Hears words, not tone.
