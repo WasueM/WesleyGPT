@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pyarrow.parquet as pq
 import torch
-from huggingface_hub import HfApi, HfFileSystem
+from huggingface_hub import HfApi
 from nanochat.audioenc import (
     CLAP,
     MAE,
@@ -167,7 +167,7 @@ def capped(files, n):
 
 
 def parquet_rows(repo, name):
-    return pq.ParquetFile(HfFileSystem().open(f"datasets/{repo}/{name}")).metadata.num_rows
+    return pq.ParquetFile(open_hub(repo, name)).metadata.num_rows  # one request: the footer is in RangedFile's first fetch
 
 
 if args.stage == 1:
