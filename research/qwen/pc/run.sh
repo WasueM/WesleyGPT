@@ -57,7 +57,7 @@ prune() {  # keep only the newest whole checkpoint: one is 3.3 GB, and seven per
 # sed and a string match read all of complete's output: head or grep -q would cut it off, and pipefail would end the script
 if [[ " $(complete | tr '\n' ' ') " != *" $STEPS "* ]]; then
   RESUME=$(complete | sed -n 1p); RESUME=${RESUME:--1}
-  say "train $TAG (~$HOURS h for the real run), resume from step $RESUME" | tee -a "$LOG"
+  say "train $TAG (~$HOURS h for the real run, then ~8 h of CORE), resume from step $RESUME" | tee -a "$LOG"
   prune & PRUNER=$!
   trap 'kill $PRUNER 2>/dev/null || true' EXIT  # under set -e a failing kill in the trap would make a finished arm exit 1
   # no samples: they generate through a KV cache, which the DeltaNet layers do not have; d12's samples never touched its training
@@ -80,7 +80,7 @@ TOKS=$(grep -E "^step [0-9]+" "$LOG" | tail -n 100 | sed 's/.*tok\/sec: \([0-9,]
 PEAK=$(last "Peak memory usage" "$LOG" | sed 's/.*: //')
 PARAMS=$(last "^total  " "$LOG" | sed 's/.*: //')
 MATRICES=$(last "^transformer_matrices" "$LOG" | sed 's/.*: //')
-echo "RESULT qwen-$ARM ($SWITCHES, device batch $DBS, est ~$HOURS h + CORE): val bpb $BPB at step $STEP (d12: 0.8275)"
+echo "RESULT qwen-$ARM ($SWITCHES, device batch $DBS, est ~$HOURS h training + ~8 h CORE, as d12 took on 2026-12-22): val bpb $BPB at step $STEP (d12: 0.8275)"
 echo "RESULT qwen-$ARM CORE $(last "CORE metric" "$CORE_LOG" | sed 's/.*: //') (d12: 0.1752); per task in $CORE_LOG"
 echo "RESULT qwen-$ARM ${TOKS:-?} tok/s over the last 100 steps (d12: 21,824); peak memory ${PEAK:-?} (d12: 8561 MiB); params ${PARAMS:-?}, of them in block matrices ${MATRICES:-?} (d12: 487.6M, 84.9M)"
 echo "RESULT qwen-$ARM checkpoint $CK, training log $LOG"
