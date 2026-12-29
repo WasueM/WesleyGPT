@@ -306,7 +306,7 @@ def retrieval_recall(image_emb, text_emb):
     sims = F.normalize(image_emb.float(), dim=-1) @ F.normalize(text_emb.float(), dim=-1).T
     out = {}
     for name, s in (("i2t", sims), ("t2i", sims.T)):
-        rank = (s > s.diagonal().unsqueeze(1)).sum(dim=1)  # how many wrong answers beat the right one
+        rank = (s >= s.diagonal().unsqueeze(1)).sum(dim=1) - 1  # wrong answers that beat or tie the right one: a tie earns no credit
         out[f"{name}@1"], out[f"{name}@5"] = (rank < 1).float().mean().item(), (rank < 5).float().mean().item()
     return out
 

@@ -139,6 +139,12 @@ def test_retrieval_recall_is_perfect_when_each_text_matches_its_own_image():
     assert retrieval_recall(embeddings, shuffled)["i2t@1"] < 0.2
 
 
+def test_retrieval_recall_gives_no_credit_for_ties():
+    same = torch.ones(16, 8)  # an untrained text tower can map every caption to one vector
+    recall = retrieval_recall(torch.randn(16, 8), same)
+    assert (recall["i2t@1"], recall["i2t@5"]) == (0.0, 0.0)  # every caption ties for every image
+
+
 
 def test_a_saved_encoder_loads_frozen_with_the_same_patch_features(tmp_path):
     torch.manual_seed(0)

@@ -53,6 +53,13 @@ Status words: DONE, RUNNING, QUEUED (in jobs.txt), NEXT (agreed, not built), LAT
    layers, wider), no Qwen pieces. Small gains in 5 and a big one here means size is the main gap.
 7. Wesley's call, after 5-6: the tokenizer (keep 65K, or Qwen's 248K so a Qwen teacher can distill), then the
    long Qwen-shaped run (24 x 1024, the winning pieces), days to weeks of GPU.
+   **Context window (Wesley, 2026-12-28): the long run matches Qwen's context, or as close as our size allows**
+   (Qwen3.5-0.8B: 262,144 tokens; every WesleyGPT so far, LongContext included, is 2,048). To discuss before it
+   starts: the usual recipe is pretraining at a short length, then a context-extension stage on long documents
+   with a larger RoPE base (Qwen goes 4K -> 32K -> 256K, with YaRN to read past what it trained on). DeltaNet layers
+   matter here: their memory stays flat, so only the 1-in-4 attention layers grow a cache (about 3 GB at 256K for
+   Qwen's shape). On the 3060 the limit is training memory per sequence, not inference. Needs long-context
+   evals (needle-in-a-haystack, RULER-style) and long documents that are fresh under the once-only rule.
 
 **Audio**
 8. DONE 2026-12-28: e5, frozen Whisper ears, once-only joint run, live on MangumHub; WER 5.3%. Hears words, not tone.
@@ -70,7 +77,24 @@ Status words: DONE, RUNNING, QUEUED (in jobs.txt), NEXT (agreed, not built), LAT
     already uses a temporal patch of 2 frames.
 
 **Reasoning and chat**
-13. LATER: `<think>` as real special tokens (section below); identity/think/stitched sets in the vision chat mix.
+13. LATER: identity/think/stitched sets in the vision chat mix.
+
+**Special tokens (Wesley, 2026-12-28): every future tokenizer reserves real slots, never plain-text tags.**
+A slot is one row in the embedding table and one in the output layer (768 numbers each at d12 size), so they
+cost nothing worth saving. Found the same day: d12's own tokenizer (`mine/`, 65,536) already has
+`<|think_start|>` / `<|think_end|>` as ids 65534-65535; they have never been trained on (pretraining never shows
+them), so a think SFT on d12 only has to use them. The plain-text `<think>` tags belong to the older upstream
+WesleyGPT (32,768). The "`<think>` as real special tokens" section below is about that older model.
+Today's 11 specials: bos, user, assistant, python (the calculator tool), output, think (start/end each).
+Reserve in the next tokenizer (the list follows what Qwen's tokenizer reserves; from memory, check its
+tokenizer_config.json when building):
+- `<|system_start|>`/`<|system_end|>` (nanochat folds the system prompt into the first user turn today)
+- `<|tool_call_start|>`/`<|tool_call_end|>`, `<|tool_result_start|>`/`<|tool_result_end|>`: general tools, beside python/output
+- `<|image_start|>`/`<|image_end|>`/`<|image|>`, `<|audio_start|>`/`<|audio_end|>`/`<|audio|>`,
+  `<|video_start|>`/`<|video_end|>`/`<|video|>`: one placeholder id per media kind, so the hooks never borrow a text id
+- `<|fim_prefix|>`/`<|fim_middle|>`/`<|fim_suffix|>`: fill-in-the-middle for code
+- `<|pad|>`, and spare `<|reserved_0|>`... up to a round number (Llama 3 keeps 250 spare), so a later idea needs
+  no retokenization
 
 **Standing rules:** every example is shown once, across a model's whole history (section above). Expensive or
 production-affecting runs need Wesley's go-ahead; while the queue holds the GPU, his apps use paid cloud models.
@@ -257,7 +281,7 @@ Not built, to do in one job script modelled on `research/siglip/pc/attach.sh`:
 4. Small fix first: `audio_train` prints hours as frames / 25 (`FRAMES_PER_SECOND`); with our 6.25 it
    under-reports 4x. Write `frames_per_second` into `info.json` and read it there.
 
-Smoke-tested on the PC's CPU (2026-12-28, tiny 2-deep model, siglip-s16 streaming at the same time): 14 tests pass there; stage 1 ran 4 steps (held-out MAE 1.292 -> 1.279), saved every 2 and finished; its startup (16 AudioSet eval clips + all of ESC-50, ~1 GB) took 20 min on a ~1 MB/s contended line, so expect ~5 min of fixed startup per (re)start once the line is free. Stage 2 smoke: still running when this was written; `audioenc-clap` is queued only once it passes. Not run on the GPU.
+Smoke-tested on the PC's CPU (2026-12-28, tiny 2-deep model, siglip-s16 streaming at the same time): 14 tests pass there; stage 1 ran 4 steps (held-out MAE 1.292 -> 1.279), saved every 2 and finished; its startup (16 AudioSet eval clips + all of ESC-50, ~1 GB) took 20 min on a ~1 MB/s contended line, so expect ~5 min of fixed startup per (re)start once the line is free. Stage 2 ran 4 steps from stage 1's checkpoint (8.6M at smoke size), saved and finished; its ledger carried stage 1's 48 clips on to 80, none repeated. The smoke caught a scoring bug: an untrained text tower maps every caption to one vector, and siglip's recall counted ties as hits (audio->text R@1 1.000 at step 0); ties now earn no credit. Not run on the GPU.
 
 ## `<think>` and `</think>` as real special tokens
 

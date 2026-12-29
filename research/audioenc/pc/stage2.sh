@@ -26,5 +26,6 @@ fi
 $R scripts.audioenc_plot --log "$LOG" --out ~/queue/figures/$TAG.png
 echo "RESULT $TAG first: $(grep -E 'retrieval on' "$LOG" | head -n 1)"
 echo "RESULT $TAG final: $(grep -E 'retrieval on' "$LOG" | tail -n 1)"
+echo "RESULT $TAG zero-shot set: ESC-50 (Freesound clips). Training Freesound clips are LAION's freesound_no_overlap, which its authors built by removing ESC-50 (and FSD50K, UrbanSound8K, Clotho); Clotho train is Freesound too and was not checked against ESC-50, so read zero-shot as an upper bound"
 echo "RESULT $TAG stage 1's final ESC-50 kNN, to compare: $(grep -E 'held-out MAE loss' ~/queue/audioenc/audioenc-mae.log | tail -n 1)"
 echo "RESULT $TAG $(grep -E '^done:' "$LOG" | tail -n 1) | figure ~/queue/figures/$TAG.png | checkpoint $OUT"
