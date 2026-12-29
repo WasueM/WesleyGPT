@@ -59,7 +59,7 @@ if [[ " $(complete | tr '\n' ' ') " != *" $STEPS "* ]]; then
   RESUME=$(complete | sed -n 1p); RESUME=${RESUME:--1}
   say "train $TAG (~$HOURS h for the real run), resume from step $RESUME" | tee -a "$LOG"
   prune & PRUNER=$!
-  trap 'kill $PRUNER 2>/dev/null' EXIT
+  trap 'kill $PRUNER 2>/dev/null || true' EXIT  # under set -e a failing kill in the trap would make a finished arm exit 1
   # no samples: they generate through a KV cache, which the DeltaNet layers do not have; d12's samples never touched its training
   $R scripts.base_train $SIZE --window-pattern SSSL --model-tag "$TAG" --resume-from-step "$RESUME" \
     --sample-every -1 --core-metric-every -1 $SWITCHES 2>&1 | tee -a "$LOG"
