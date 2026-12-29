@@ -24,7 +24,7 @@ esac
 TAG=d12-$ARM CORE=-1 STEPS=3096
 SIZE="--depth 12 --device-batch-size $DBS --num-iterations $STEPS --save-every 500 --eval-every 250 --eval-tokens 10485760"
 if [ "${2:-real}" = test ]; then
-  TAG=smoke-$ARM CORE=4 STEPS=4
+  TAG=smoke-$ARM CORE=20 STEPS=4
   export CUDA_VISIBLE_DEVICES=""
   SIZE="--device-type cpu --depth 2 --head-dim 32 --max-seq-len 128 --device-batch-size 2 --total-batch-size 512 --num-iterations $STEPS --save-every 2 --eval-every 2 --eval-tokens 1024"
   EVAL_DEVICE="--device-type cpu"
