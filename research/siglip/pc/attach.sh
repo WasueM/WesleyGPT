@@ -14,7 +14,9 @@ V=$HOME/.cache/nanochat-mine-research/vision
 D12=$NANOCHAT_BASE_DIR/base_checkpoints/d12
 ENC=$S/siglip_checkpoints/siglip-s16
 F=$S/vision_features E=$S/evals
-LIMIT=25000 SHARD=1024 S1=200 S2=600 SFT=800
+# arm 1's 200/600/800 steps would reuse its 25,000 images per set; one pass over them packs into 4,131 caption rows
+# (stage 1 takes 32 a step, stage 2 16) and 5,276 chat rows (16 a step). arm 1 reruns at these steps as d12-vision-1pass.
+LIMIT=25000 SHARD=1024 S1=60 S2=130 SFT=320
 FROZEN="--device-batch-size 4 --grad-accum 8"
 TRAIN="--device-batch-size 2 --grad-accum 16"
 R=".venv/bin/python -u -m research.run vision+siglip"
@@ -68,12 +70,17 @@ if [ ! -f "$E/vqa-d12-vision.log" ]; then
   .venv/bin/python -u -m research.run vision scripts.vision_vqa_eval --checkpoint-dir "$V/chatsft_checkpoints/d12-vision" --features "$V/vision_features/vqav2" > "$E/vqa-d12-vision.log.part"
   mv "$E/vqa-d12-vision.log.part" "$E/vqa-d12-vision.log"
 fi
+if [ ! -f "$E/vqa-d12-vision-1pass.log" ]; then
+  say "VQA: SigLIP 2 (arm 1), rerun once-only at these steps"
+  .venv/bin/python -u -m research.run vision scripts.vision_vqa_eval --checkpoint-dir "$V/chatsft_checkpoints/d12-vision-1pass" --features "$V/vision_features/vqav2" > "$E/vqa-d12-vision-1pass.log.part"
+  mv "$E/vqa-d12-vision-1pass.log.part" "$E/vqa-d12-vision-1pass.log"
+fi
 
 last_eval() { grep "VIG" "$1" | tail -n 1 | sed 's/^step [0-9]* | //'; }
 core() { grep -h "CORE metric" "$1" | tail -n 1; }
 echo "RESULT own encoder (siglip-s16) attached to d12 vs SigLIP 2 (arm 1)"
 echo "RESULT   stage 2 ours:    $(last_eval "$E/stage2.log")"
-echo "RESULT   CORE: d12 $(core "$V/evals/core-d12.log") | arm 1 $(core "$V/evals/core-d12-vision.log") | ours $(core "$E/core-d12-ownvit.log")"
-for m in d12-vision d12-ownvit; do echo "RESULT   VQA $m: $(grep -E '^(all|prior fails) ' "$E/vqa-$m.log" | tr -s ' ' | paste -sd'|')"; done
+echo "RESULT   CORE: d12 $(core "$V/evals/core-d12.log") | arm 1 old $(core "$V/evals/core-d12-vision.log") | arm 1 one pass $(core "$V/evals/core-d12-vision-1pass.log") | ours $(core "$E/core-d12-ownvit.log")"
+for m in d12-vision d12-vision-1pass d12-ownvit; do echo "RESULT   VQA $m: $(grep -E '^(all|prior fails) ' "$E/vqa-$m.log" | tr -s ' ' | paste -sd'|')"; done
 echo "RESULT   (VQA columns: n, prior, own image, other image, blank)"
 say "attach done"

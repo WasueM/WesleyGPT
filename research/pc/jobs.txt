@@ -2,6 +2,8 @@
 # name<TAB>command, run in order by research/pc/queue.sh (Wesley approved the whole chain, 2026-12-28)
 siglip-curves	mkdir -p ~/queue/figures && .venv/bin/python -m research.run vision+siglip scripts.siglip_plot --log ~/siglip-s16.log --out ~/queue/figures/siglip-s16.png && grep -E "retrieval on" ~/siglip-s16.log | tail -n 1 | sed "s/^/RESULT siglip-s16 final: /"
 attach-ownvit	bash research/siglip/pc/attach.sh
+arm1-1pass	S1=60 S2=130 SFT=320 RUN=-1pass bash research/vision/pc/pipeline.sh
+attach-ownvit-1pass	bash research/siglip/pc/attach.sh
 qwen-gate	bash research/qwen/pc/run.sh gate
 qwen-deltanet	bash research/qwen/pc/run.sh deltanet
 qwen-mtp	bash research/qwen/pc/run.sh mtp
