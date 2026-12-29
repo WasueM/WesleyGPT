@@ -6,3 +6,4 @@ qwen-gate	bash research/qwen/pc/run.sh gate
 qwen-deltanet	bash research/qwen/pc/run.sh deltanet
 qwen-mtp	bash research/qwen/pc/run.sh mtp
 qwen-swiglu-set	bash research/qwen/pc/run.sh swiglu-set
+audioenc-mae	bash research/audioenc/pc/stage1.sh

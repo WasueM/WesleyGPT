@@ -25,23 +25,55 @@ checkpoints: vision stage 2 re-read d12's pretraining text from file 0, and upst
 repeats MMLU x3, GSM8K x4 and the identity set (left as is, it is upstream). Small sets (identity) grow by
 generating new variants, never by repeating.
 
-## Roadmap, in order (Wesley, 2026-12-22)
+## Roadmap (kept current; Wesley asked 2026-12-28 that everything we plan and run is written down here)
 
-1. **Images, arm 1 on the real d12** (frozen SigLIP 2 + projector). Section below. Started 2026-12-22, done 2026-12-25.
-   Results: stage 2 text loss +0.88%, VIG +0.61 (shuffled-image gap +0.25), CORE 0.1752 -> 0.1676.
-   After chat SFT on VQAv2/LLaVA, a wrong image scores almost as well as the right one (gap +0.006):
-   the chat model leans on question priors. Next: a test set where priors fail, and the chat_cli image path.
-2. **Our own SigLIP-style encoder, from scratch on the 3060:** ViT-S/16, sigmoid (SigLIP) loss,
-   Wesley's GPT blocks as the text tower, CC3M captions. Freeze it and attach it exactly like arm 1,
-   so the only change is whose encoder it is. Built and CPU-smoke-tested 2026-12-28, not yet run at
-   size; section "Our own image encoder" below.
-3. **A d12 that sees images from the start of pretraining**, against the bolt-on d12 from step 1.
-4. **The other image arms:** in-fusion (arm 2), arm 2 distilled from arm 1 (arm 3), and the raw-patch
-   linear control. Section below.
-5. **Audio in.** Section below.
-6. **`<think>` as real special tokens.** Section below.
+**Where results go:** every run on the PC goes through the queue (`research/pc/jobs.txt`, run in order by
+`research/pc/queue.sh`; Wesley approved the whole chain 2026-12-28). Each job's start, end, outcome and scores
+land in `~/queue/RESULTS.md` on the PC (logs in `~/queue/logs/`, charts in `~/queue/figures/`), for Wesley to
+review when he is back. When a track finishes, its result moves into its section below and the line here.
+Status words: DONE, RUNNING, QUEUED (in jobs.txt), NEXT (agreed, not built), LATER (an idea, not agreed).
 
-Loose ends: a `chat_cli` path for images; identity/think/stitched sets in the vision chat mix.
+**Images**
+1. DONE 2026-12-25: arm 1, frozen SigLIP 2 + projector on the real d12 (section "Images in").
+   Stage 2 text loss +0.88%, VIG +0.61 (shuffled-image gap +0.25), CORE 0.1752 -> 0.1676. After chat SFT a
+   wrong image scores almost as well as the right one (gap +0.006): the chat model leans on question priors.
+2. RUNNING 2026-12-28: our own SigLIP-style encoder from scratch, `siglip-s16` (section "Our own image
+   encoder"). At step 9,500 of 11,124: R@1 0.135 / 0.165, zero-shot Imagenette 0.454 (SigLIP 2: 0.679 / 0.675 / 0.994).
+3. QUEUED: attach it to d12 exactly like arm 1 (`attach-ownvit`): stage 1, stage 2, CORE, chat SFT, and the
+   VQA test rerun on both models with the same script. Answers "how much does a homemade encoder cost us?"
+4. LATER: a d12 that sees images from the start of pretraining; arms 2-3 (in-fusion, distilled) and the
+   raw-patch control (section "Images in"); a test set where question priors fail; a `chat_cli` image path.
+
+**Architecture: is it Qwen's design or its size?** (the Qwen3.5-0.8B comparison page, 2026-12-28)
+5. QUEUED: four d12-sized A/B runs, same data, steps and learning rates as d12, scored against d12's val bpb
+   0.8275 and CORE 0.1752 (`qwen-gate`, `qwen-deltanet`, `qwen-mtp`, `qwen-swiglu-set`; code `research/qwen/`).
+   About 30 h each with full CORE, ~5 days in all. Note: the SwiGLU set is 277M against d12's 488M, because GQA
+   also shrinks the value embeddings.
+6. NEXT, after 5 (Wesley 2026-12-28): the size half of the question: the plain d12 recipe made bigger (more
+   layers, wider), no Qwen pieces. Small gains in 5 and a big one here means size is the main gap.
+7. Wesley's call, after 5-6: the tokenizer (keep 65K, or Qwen's 248K so a Qwen teacher can distill), then the
+   long Qwen-shaped run (24 x 1024, the winning pieces), days to weeks of GPU.
+
+**Audio**
+8. DONE 2026-12-28: e5, frozen Whisper ears, once-only joint run, live on MangumHub; WER 5.3%. Hears words, not tone.
+9. QUEUED: our own audio encoder, stage 1 (AudioMAE-style, AudioSet + LibriSpeech) and stage 2 (CLAP-style
+   clip-caption matching) (section "Our own audio encoder"). Jobs `audioenc-mae` (~15 h) then `audioenc-clap`
+   (~16 h), after the Qwen3.5 arms; both download-bound.
+10. NEXT: attach it to d12 like the Whisper ears and compare (WER, audio VIG gaps); then the deep-audio stages 3-4
+    (reasoning data and synthetic questions written by the home Qwen4, which is off while the GPU is lent out;
+    mixed photo + clip examples). Section "Audio in".
+11. LATER: the encoder-free control (raw 40 ms chunks, one linear layer).
+
+**Video**
+12. LATER, not designed yet: video in. The natural first step is frames through the image encoder (a few per
+    second, the same seam as images) plus the audio track through the audio encoder; Qwen3.5's vision tower
+    already uses a temporal patch of 2 frames.
+
+**Reasoning and chat**
+13. LATER: `<think>` as real special tokens (section below); identity/think/stitched sets in the vision chat mix.
+
+**Standing rules:** every example is shown once, across a model's whole history (section above). Expensive or
+production-affecting runs need Wesley's go-ahead; while the queue holds the GPU, his apps use paid cloud models.
 
 ## Our own image encoder (roadmap step 2, built 2026-12-28)
 
@@ -127,6 +159,7 @@ Not run on the GPU.
    4. **Mixed-sense examples:** a photo plus a clip in one example ("does this sound match?").
    Measure: WER, held-out audio QA, an emotion probe, VIG-style real/silence/shuffled gaps.
    Qwen3-Omni's AuT (2509.17765) trains its encoder at 20M hours; ours is the 3060 version.
+   Stages 1 and 2 built 2026-12-28 and queued on the PC: section "Our own audio encoder" below.
 3. **Control, encoder-free:** raw 40 ms chunks (640 samples) through one linear layer, Gemma 4 12B's
    design (2607.02770). Probes show its first ~quarter of layers become an implicit encoder
    (2610.24239, 2611.20954); a 12-layer model probably can't spare that. Mel-LLM (2606.10231) is the
@@ -145,6 +178,86 @@ held-out text loss for forgetting, and WER on LibriSpeech test-clean.
 
 **Cost guesses:** Whisper-small features about 20 KB per second, so clean-100 is ~7 GB and all 960 h
 ~66 GB (encode on the fly for the big set); arm A stage 1 under an hour; arm C about a day to ~10% WER.
+
+## Our own audio encoder (arm C, stages 1-2, built 2026-12-28)
+
+**What:** `research/audioenc/` (run stacked as `vision+audio+siglip+audioenc`: it reuses siglip's ViT block,
+sigmoid loss and text tower, and audio's ffmpeg decoder). A clip is its first 10.24 s at 16 kHz, a 128-band
+log-mel spectrogram (Whisper's 25 ms window and 10 ms hop, Whisper's log scaling), cut into an 8 x 64 grid of
+16 x 16 patches (AudioMAE's layout). Encoder: siglip's ViT-S blocks, 12 deep, 384 wide, 6 heads, learned
+positions, **21.5M parameters**.
+- **Stage 1, AudioMAE** (`--stage 1`, 25.0M with its decoder): 80% of each clip's 512 patches are hidden; a
+  4-block, 256-wide decoder guesses them from the encoder's view of the other 102 (loss on hidden patches only,
+  each normalised, MAE's norm_pix_loss). Filling in a bark, a laugh or a chord needs the sound itself, which is
+  why it keeps what Whisper drops.
+- **Stage 2, CLAP** (`--stage 2 --init <stage 1>`, 133M with the text tower, which is mostly lookup tables):
+  siglip's recipe with the audio tower in place of the image tower, encoder learning rates x0.3 so captions do
+  not wash out stage 1.
+Muon for block matrices, AdamW for the rest, warmup 150 then cosine, batch 256, bf16, blocks recomputed in
+backward (`--checkpoint-blocks`) so batch 256 fits in 12 GB; download is the limit, not compute.
+
+**Data**, streamed (parquet read by plain HTTP range requests, one per row group: 3.0 MB/s against
+HfFileSystem's 0.8 on the PC, same moment; tars as one stream), never stored:
+- Stage 1: **AudioSet** unbal_train, first 125 of 870 files (`agkphysics/AudioSet`; ~250k clips, 694 h,
+  344 GB: 44.1 kHz stereo FLAC, 1.4 MB a clip). Labels CC BY 4.0; the audio is YouTube's, research use only,
+  never re-host. Plus **LibriSpeech train.other.500** (`openslr/librispeech_asr`, CC BY 4.0; 148,688 clips,
+  31 GB). Together ~399k clips, 375 GB, 1,526 steps.
+- Stage 2: **Freesound** clips with their titles and descriptions as captions (`Meranti/CLAP_freesound`,
+  LAION-Audio-630K's `freesound_no_overlap`, which removed ESC-50, FSD50K, UrbanSound8K and Clotho; train_1:
+  460 tars, ~236k clips, 334 GB). Per-clip licences: 232k CC0, 158k CC BY, 51k CC BY-NC, 9k sampling+,
+  10k unknown, so research only. Plus the `CLAPv2/*` mirrors (the mirrors state no licence; these are the
+  originals') of **AudioCaps** train (49k; CC BY-NC 4.0 per `OpenSound/AudioCaps`, audio from YouTube),
+  **Clotho** train + valid (4.9k, first of its five captions; Freesound audio, captions from Tampere University:
+  licence not checked), **MACS** train (3.6k; licence not checked) and **MusicCaps** (5.5k, captions CC BY-SA
+  4.0, AudioSet audio). Research use only. ~300k pairs, 403 GB, 1,146 steps.
+  Skipped: BBC Sound Effects (170 GB for 16k clips, almost all of it past our 10.24 s), FSD50K (Freesound,
+  like the held-out sets), WavCaps (split zips, not streamable).
+- Held out, never trained on: stage 1, 256 AudioSet eval clips (MAE loss with a fixed mask); stage 2, the
+  first 1,000 Clotho test clips (recall@1/5 both ways); both stages, all 2,000 ESC-50 clips (`ashraq/esc50`,
+  CC BY-NC 3.0): leave-one-fold-out 10-nearest-neighbour accuracy on the frozen mean-pooled vectors (no
+  training, so it reads what the encoder already separates and compares across stages), and in stage 2
+  zero-shot "This is a sound of {class}.". Known leak risk: Clotho and ESC-50 are Freesound, as is stage 2's
+  Freesound set (its no-overlap copy guards against that) and Clotho train (disjoint from Clotho test by design).
+- Once-only: every clip id goes into `data_used.json`; stage 2 starts from stage 1's ledger, so the file holds
+  the encoder's whole history. AudioCaps and MusicCaps clips are AudioSet clips: stage 1 may have heard some
+  without text, and under the rule (an example is the item with its own text) the captioned pair is new.
+
+**Time, estimated** (download-bound; measured line ~7 MB/s while siglip also streams, 8.1 MB/s alone):
+stage 1 ~375 GB = **~15 h** at 7 MB/s (13 h at 8); GPU ~31 GFLOP a clip (encoder on 102 patches, decoder on
+512, recompute), under an hour of compute. Stage 2 ~403 GB = **~16 h**; ~95 GFLOP a clip, 1-2 h of compute.
+ffmpeg decodes in 8 worker processes. Resuming re-downloads only the row groups and tars not yet shown.
+
+**Queued** (`research/pc/jobs.txt`, after everything already there): `audioenc-mae` (`research/audioenc/pc/stage1.sh`)
+then `audioenc-clap` (`stage2.sh`). Each skips finished work, resumes after a crash, and writes RESULT lines
+(first and final held-out scores, last throughput line, clips shown, hours) to `~/queue/RESULTS.md`, curves
+to `~/queue/figures/audioenc-{mae,clap}.png`, logs to `~/queue/audioenc/`. Checkpoints:
+`~/.cache/nanochat-mine-research/vision+audio+siglip+audioenc/audioenc_checkpoints/audioenc-{mae,clap}/`.
+
+**No reference numbers yet.** Published ones, for scale only (other data, far more of it): LAION-CLAP
+(HTSAT, 630k pairs) zero-shot ESC-50 ~0.89-0.91; AudioMAE ViT-B ESC-50 fine-tuned 0.94. Expect ours far below.
+
+**Stage 3, what remains: attach it to the d12 and compare with the Whisper ears (arm A, e5).**
+Built: `scripts.audio_features --encoder <audioenc_checkpoints/audioenc-clap>` (run as the four-way stack)
+writes our frames in Whisper's format, 384 wide at 6.25 a second (`EncoderFrames`, tested; longer clips are
+read in back-to-back 10.24 s windows), so `audio_train` / `audio_eval` / `AudioStore` / `Ears` run unchanged.
+Not built, to do in one job script modelled on `research/siglip/pc/attach.sh`:
+1. Extract with our encoder exactly the folders e5 trained on (night3.sh's `clips` list, same `--skip`/`--limit`)
+   plus `librispeech:test.clean` (500 clips for WER), with `--stack 1` (6.25 tokens a second; Whisper's arm
+   uses 12.5, so ours costs half the sequence; try `--stack 1` first, it is the closer match).
+2. The once-only rule across histories: the attached model's history is the d12's ledger plus the encoder's
+   `data_used.json`. Stage 2 saw AudioCaps train captions, which e2-e5 also trained on as conversations; the
+   d12 side refuses its own repeats already, but `audio_train` does not yet read the encoder's ledger: add the
+   encoder folder to the ledger dirs it reads (one line where it calls `read_ledger`), so a clip+caption the
+   encoder trained on is dropped, or record why it counts as new.
+3. Run e5's recipe (`audio_train` stage 1 for the projector, then the joint stage) from the same start
+   checkpoint, then `audio_eval` WER on the same 500 test clips, and the real/silence/shuffled audio losses
+   it already prints. Compare with e5: WER 5.3%. Expect WER worse (no CTC/words objective), the
+   silence/shuffled gaps on AudioCaps-style sound larger. An emotion probe (CREMA-D is ODbL, RAVDESS CC BY-NC-SA)
+   is the measurement that would show the tone actually survives; not built.
+4. Small fix first: `audio_train` prints hours as frames / 25 (`FRAMES_PER_SECOND`); with our 6.25 it
+   under-reports 4x. Write `frames_per_second` into `info.json` and read it there.
+
+Smoke-tested on the PC's CPU (2026-12-28, tiny 2-deep model, siglip-s16 streaming at the same time): 14 tests pass there; stage 1 ran 4 steps (held-out MAE 1.292 -> 1.279), saved every 2 and finished; its startup (16 AudioSet eval clips + all of ESC-50, ~1 GB) took 20 min on a ~1 MB/s contended line, so expect ~5 min of fixed startup per (re)start once the line is free. Stage 2 smoke: still running when this was written; `audioenc-clap` is queued only once it passes. Not run on the GPU.
 
 ## `<think>` and `</think>` as real special tokens
 
