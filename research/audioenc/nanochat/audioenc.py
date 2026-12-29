@@ -289,15 +289,14 @@ def stream_clips(shards, open_shard, seen, tries=5, wait=30):
                 time.sleep(wait)
 
 
-PARQUET_BLOCK = 256 * 2 ** 20  # one ranged request per row group: siglip found 5 MB blocks crawl at 0.6 MB/s on the home line
-
-
 def open_hub(repo, name):
-    """A tar as one plain HTTP stream (siglip's open_hub_file); a parquet file seekable, read in large blocks."""
+    """A tar as one plain HTTP stream (siglip's open_hub_file); a parquet file seekable and uncached, so each
+    column chunk pyarrow reads is exactly one ranged request. siglip found the default 5 MB blocks crawl at
+    0.6 MB/s on the home line, and a large readahead block straddling two row groups downloads the overlap twice."""
     if name.endswith(".tar"):
         return open_hub_file(repo, name)
     from huggingface_hub import HfFileSystem
-    return HfFileSystem().open(f"datasets/{repo}/{name}", block_size=PARQUET_BLOCK, cache_type="readahead")
+    return HfFileSystem().open(f"datasets/{repo}/{name}", cache_type="none")
 
 
 def decoded(clip):

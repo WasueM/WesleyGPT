@@ -26,7 +26,7 @@ SIZE="--depth 12 --device-batch-size $DBS --num-iterations $STEPS --save-every 5
 if [ "${2:-real}" = test ]; then
   TAG=smoke-$ARM CORE=20 STEPS=4
   export CUDA_VISIBLE_DEVICES=""
-  SIZE="--device-type cpu --depth 2 --head-dim 32 --max-seq-len 128 --device-batch-size 2 --total-batch-size 512 --num-iterations $STEPS --save-every 2 --eval-every 2 --eval-tokens 1024"
+  SIZE="--device-type cpu --depth 2 --head-dim 32 --max-seq-len 512 --device-batch-size 2 --total-batch-size 2048 --num-iterations $STEPS --save-every 2 --eval-every 2 --eval-tokens 4096"
   EVAL_DEVICE="--device-type cpu"
 fi
 OUT=$HOME/.cache/nanochat-mine-research/qwen

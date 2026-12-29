@@ -23,6 +23,7 @@ fresh clips left. Saves <base>/audioenc_checkpoints/<tag>/: encoder.pt, optim.pt
 """
 import argparse
 import json
+import logging
 import math
 import os
 import random
@@ -95,6 +96,8 @@ parser.add_argument("--device-type", default="", help="cuda|cpu|mps (empty = aut
 parser.add_argument("--tag", default="")
 parser.add_argument("--resume", type=int, default=0, help="1 = continue from the checkpoint in the tag's folder")
 args = parser.parse_args()
+for noisy in ("httpx", "httpx2", "huggingface_hub"):  # nanochat logs at INFO, and the hub clients would log every ranged request
+    logging.getLogger(noisy).setLevel(logging.WARNING)
 assert args.stage == 1 or args.init or args.resume, "stage 2 starts from a stage 1 encoder: pass --init <its checkpoint folder>"
 tag = args.tag or ("audioenc-mae" if args.stage == 1 else "audioenc-clap")
 
