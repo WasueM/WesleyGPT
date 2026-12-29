@@ -9,7 +9,8 @@ groups stream from the Hugging Face hub, so nothing is downloaded whole. Writes 
     clips_00000.json     per clip: where its frames start, how many, and its {"user", "assistant"} turns
     silence.npy          what the encoder makes of 30 s of silence, the "no information" input
     info.json            encoder, audio_dim and stack, which audio_train reads
-An hour of audio takes about 140 MB.
+An hour of audio takes about 140 MB. (With --encoder <a scripts.audioenc_train folder>, run as vision+audio+siglip+audioenc,
+it writes our own encoder's 384-wide frames at 6.25 a second instead, about 17 MB an hour.)
 
 Sources (check the licence before using one for anything but research):
     librispeech:<split>  openslr/librispeech_asr, read audiobooks, CC BY 4.0: transcribe the speech
@@ -53,7 +54,7 @@ SOURCES = {  # name: (dataset, file prefix for a split, the text column, prompts
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--source", required=True, help="librispeech:<split>, audiocaps:<split> or peoples:clean, e.g. librispeech:train.clean.100")
-parser.add_argument("--encoder", default="openai/whisper-small")
+parser.add_argument("--encoder", default="openai/whisper-small", help="a hub Whisper model, or a scripts.audioenc_train checkpoint folder (our own encoder)")
 parser.add_argument("--stack", type=int, default=2, help="frames per GPT token (2 at 25 a second = 12.5 tokens a second)")
 parser.add_argument("--limit", type=int, default=20_000, help="clips to encode")
 parser.add_argument("--skip", type=int, default=0, help="rows to pass over first, so a second run of a source gets new clips")
@@ -69,7 +70,11 @@ dataset, prefix, text_column, prompts, answer = SOURCES[name]
 device = torch.device(autodetect_device_type() if args.device_type == "" else args.device_type)
 out_dir = args.out or os.path.join(get_base_dir(), "audio_features", args.source.replace(":", "-"))
 os.makedirs(out_dir, exist_ok=True)
-whisper = WhisperFrames(args.encoder, device, args.stack)
+if os.path.isdir(args.encoder):  # our own encoder (arm C), run as vision+audio+siglip+audioenc: 6.25 frames a second instead of 25
+    from nanochat.audioenc import EncoderFrames
+    whisper = EncoderFrames(args.encoder, device, args.stack)
+else:
+    whisper = WhisperFrames(args.encoder, device, args.stack)
 
 
 def rows(first):
