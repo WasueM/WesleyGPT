@@ -17,6 +17,7 @@ import json
 import math
 import os
 import random
+import re
 import tarfile
 import time
 
@@ -318,3 +319,20 @@ def zero_shot_accuracy(image_emb, class_emb, labels):
 
 def in_batches(fn, items, size):
     return torch.cat([fn(items[i:i + size]) for i in range(0, len(items), size)])
+
+
+_TRAIN_LINE = re.compile(r"step (\d+) \| loss ([\d.]+) \|")
+_EVAL_LINE = re.compile(r"step (\d+) \| retrieval on \d+: image->text R@1 ([\d.]+) R@5 ([\d.]+), "
+                        r"text->image R@1 ([\d.]+) R@5 ([\d.]+) \| zero-shot Imagenette ([\d.]+)")
+
+
+def read_siglip_log(text):
+    """siglip_train's printout as curves: training loss per logged step, and each held-out evaluation."""
+    run = {"train": [], "eval": []}
+    for line in text.splitlines():
+        if found := _TRAIN_LINE.match(line):
+            run["train"].append((int(found.group(1)), float(found.group(2))))
+        elif found := _EVAL_LINE.match(line):
+            scores = [float(g) for g in found.groups()[1:]]
+            run["eval"].append({"step": int(found.group(1)), **dict(zip(("i2t_r1", "i2t_r5", "t2i_r1", "t2i_r5", "zero_shot"), scores))})
+    return run

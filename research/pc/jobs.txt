@@ -1,0 +1,4 @@
+# Wesley wrote this
+# name<TAB>command, run in order by research/pc/queue.sh (Wesley approved the whole chain, 2026-12-28)
+siglip-curves	mkdir -p ~/queue/figures && .venv/bin/python -m research.run vision+siglip scripts.siglip_plot --log ~/siglip-s16.log --out ~/queue/figures/siglip-s16.png && grep -E "retrieval on" ~/siglip-s16.log | tail -n 1 | sed "s/^/RESULT siglip-s16 final: /"
+attach-ownvit	bash research/siglip/pc/attach.sh

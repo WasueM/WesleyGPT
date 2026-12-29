@@ -13,6 +13,7 @@ from nanochat.siglip import (
     SigLIP,
     fit_steps,
     load_image_tower,
+    read_siglip_log,
     record,
     retrieval_recall,
     save_atomic,
@@ -147,3 +148,15 @@ def test_a_saved_encoder_loads_frozen_with_the_same_patch_features(tmp_path):
     tower = load_image_tower(str(tmp_path), "cpu")
     assert not any(p.requires_grad for p in tower.parameters())
     assert torch.equal(tower.patch_features(pixels), model.image.patch_features(pixels))
+
+
+def test_read_siglip_log_keeps_loss_and_scores_and_skips_noise():
+    log = "\n".join([
+        "step 000010 | loss 9.1000 | 70.0 pairs/s | waiting for data 80% | 1.0 min",
+        "  warnings.warn(str(msg))",
+        "step 000500 | retrieval on 1000: image->text R@1 0.019 R@5 0.080, text->image R@1 0.022 R@5 0.090 | zero-shot Imagenette 0.182 | t 11.0 b -10.00",
+        "step 000510 | loss 6.5000 | 71.0 pairs/s | waiting for data 84% | 9.0 min",
+    ])
+    run = read_siglip_log(log)
+    assert run["train"] == [(10, 9.1), (510, 6.5)]
+    assert run["eval"] == [{"step": 500, "i2t_r1": 0.019, "i2t_r5": 0.080, "t2i_r1": 0.022, "t2i_r5": 0.090, "zero_shot": 0.182}]
