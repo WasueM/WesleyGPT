@@ -18,6 +18,7 @@ Clips stream from Hugging Face (parquet row groups or webdataset tars) and are n
 """
 import functools
 import hashlib
+import io
 import json
 import math
 import os
@@ -289,14 +290,58 @@ def stream_clips(shards, open_shard, seen, tries=5, wait=30):
                 time.sleep(wait)
 
 
+class RangedFile(io.RawIOBase):
+    """A hub file read through plain HTTP range requests, seekable, so pyarrow can read one row group at a time.
+    Each read is one request: measured on the home PC (2026-12-28) urllib's range requests ran 3.0 MB/s where
+    HfFileSystem managed 0.8 MB/s on the same line at the same moment. The first request fetches the last
+    64 KB, which holds the footer pyarrow reads first, and tells the file's size."""
+
+    TAIL = 1 << 16
+
+    def __init__(self, url, urlopen=None):
+        import urllib.request
+        self.url, self.urlopen, self.pos = url, urlopen or urllib.request.urlopen, 0
+        self.tail, content_range = self._get(f"bytes=-{self.TAIL}")
+        self.size = int(content_range.rpartition("/")[2])
+        self.tail_start = self.size - len(self.tail)
+
+    def _get(self, byte_range):
+        import urllib.request
+        with self.urlopen(urllib.request.Request(self.url, headers={"Range": byte_range}), timeout=60) as response:
+            return response.read(), response.headers["Content-Range"]
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        self.pos = {io.SEEK_SET: 0, io.SEEK_CUR: self.pos, io.SEEK_END: self.size}[whence] + offset
+        return self.pos
+
+    def readinto(self, buffer):
+        end = min(self.size, self.pos + len(buffer))
+        if end <= self.pos:
+            return 0
+        if self.pos >= self.tail_start:
+            data = self.tail[self.pos - self.tail_start:end - self.tail_start]
+        else:
+            data, _ = self._get(f"bytes={self.pos}-{end - 1}")
+            assert len(data) == end - self.pos, f"{self.url}: asked for {end - self.pos} bytes at {self.pos}, got {len(data)}"
+        buffer[:len(data)] = data
+        self.pos += len(data)
+        return len(data)
+
+
 def open_hub(repo, name):
-    """A tar as one plain HTTP stream (siglip's open_hub_file); a parquet file seekable and uncached, so each
-    column chunk pyarrow reads is exactly one ranged request. siglip found the default 5 MB blocks crawl at
-    0.6 MB/s on the home line, and a large readahead block straddling two row groups downloads the overlap twice."""
+    """A tar as one plain HTTP stream (siglip's open_hub_file); a parquet file as a RangedFile."""
     if name.endswith(".tar"):
         return open_hub_file(repo, name)
-    from huggingface_hub import HfFileSystem
-    return HfFileSystem().open(f"datasets/{repo}/{name}", cache_type="none")
+    return RangedFile(f"https://huggingface.co/datasets/{repo}/resolve/main/{name}")
 
 
 def decoded(clip):

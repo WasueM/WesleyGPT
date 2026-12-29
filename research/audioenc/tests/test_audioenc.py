@@ -18,6 +18,7 @@ from nanochat.audioenc import (
     MAE,
     AudioEncoder,
     EncoderFrames,
+    RangedFile,
     clip_window,
     first_caption,
     knn_accuracy,
@@ -128,8 +129,9 @@ def flac(samples):
     return buffer.getvalue()
 
 
-def write_parquet(path, texts):
-    table = pa.table({"audio": [{"bytes": flac(tone(300 + 100 * i, 1)), "path": f"{i}.wav"} for i in range(len(texts))], "text": texts})
+def write_parquet(path, texts, seconds=1):
+    noise = np.random.default_rng(0).uniform(-0.5, 0.5, (len(texts), seconds * SR)).astype(np.float32)  # noise does not compress, so the file is big
+    table = pa.table({"audio": [{"bytes": flac(noise[i]), "path": f"{i}.wav"} for i in range(len(texts))], "text": texts})
     pq.write_table(table, path, row_group_size=2)
 
 
@@ -209,3 +211,27 @@ def test_read_audioenc_log_keeps_both_stages_and_skips_noise():
     assert run["train"] == [(10, 0.91)]
     assert run["mae"] == [{"step": 200, "mae": 0.8123, "knn": 0.312}]
     assert run["clap"] == [{"step": 400, "a2t_r1": 0.019, "a2t_r5": 0.080, "t2a_r1": 0.022, "t2a_r5": 0.090, "zero_shot": 0.182, "knn": 0.401}]
+
+
+def test_a_ranged_file_reads_parquet_with_one_request_per_column_chunk(tmp_path):
+    write_parquet(tmp_path / "a.parquet", ["zero", "one", "two"], seconds=3)
+    data = (tmp_path / "a.parquet").read_bytes()
+    assert len(data) > 4 * RangedFile.TAIL
+    asked = []
+
+    class Response(io.BytesIO):
+        def __init__(self, request):
+            first, last = request.get_header("Range")[len("bytes="):].split("-")
+            start = max(0, len(data) - int(last)) if not first else int(first)  # "bytes=-N" is the last N bytes
+            end = len(data) if not first else min(len(data), int(last) + 1)
+            asked.append(end - start)
+            super().__init__(data[start:end])
+            self.headers = {"Content-Range": f"bytes {start}-{end - 1}/{len(data)}"}
+
+        def __exit__(self, *_):
+            self.close()
+
+    f = RangedFile("https://example/a.parquet", urlopen=lambda request, timeout: Response(request))
+    clips = list(stream_clips([("repo", "a.parquet")], lambda repo, name: f, set()))
+    assert [text for _, _, text in clips] == ["zero", "one", "two"]
+    assert len(asked) <= 1 + 2 * 2  # the footer once, then the audio and text chunk of each of the 2 row groups
