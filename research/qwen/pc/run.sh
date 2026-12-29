@@ -45,7 +45,7 @@ complete() {  # step numbers of whole checkpoints, newest first: a torch.save cu
 }
 prune() {  # keep only the newest whole checkpoint: one is 3.3 GB, and seven per arm would eat the C: cushion
   while sleep 300; do
-    local newest; newest=$(complete | head -n 1)
+    local newest; newest=$(complete | sed -n 1p)
     [ -n "$newest" ] || continue
     for meta in "$CK"/meta_*.json; do
       local s; s=$(basename "$meta" .json); s=${s#meta_}
@@ -54,8 +54,9 @@ prune() {  # keep only the newest whole checkpoint: one is 3.3 GB, and seven per
   done
 }
 
-if ! complete | grep -qx "$STEPS"; then
-  RESUME=$(complete | head -n 1); RESUME=${RESUME:--1}
+# sed and a string match read all of complete's output: head or grep -q would cut it off, and pipefail would end the script
+if [[ " $(complete | tr '\n' ' ') " != *" $STEPS "* ]]; then
+  RESUME=$(complete | sed -n 1p); RESUME=${RESUME:--1}
   say "train $TAG (~$HOURS h for the real run), resume from step $RESUME" | tee -a "$LOG"
   prune & PRUNER=$!
   trap 'kill $PRUNER 2>/dev/null' EXIT
