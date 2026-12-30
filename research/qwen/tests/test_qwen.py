@@ -217,3 +217,21 @@ def test_no_switches_leave_his_config_alone():
     switches, rest = wrapper().parse_switches(["--depth", "4"])
     assert rest == ["--depth", "4"]
     assert wrapper().with_switches(GPTConfig, switches)(n_layer=4) == GPTConfig(n_layer=4)
+
+
+def test_core_eval_scores_rows_in_pieces_with_the_same_losses():
+    # CORE's language-identification questions stack many long choices at once; their logits outgrew the 3060
+    # and spilled into system memory, so one task took 15,000 s. Scoring a few rows at a time must change nothing.
+    from nanochat import core_eval
+    model = build().eval()
+    calls = []
+    def counted(ids):
+        calls.append(ids.numel())
+        return model(ids)
+    ids = torch.randint(0, 64, (9, 32))
+    want = model(ids)
+    want = torch.nn.functional.cross_entropy(want.view(-1, 64), torch.roll(ids, -1, 1).view(-1), reduction="none").view(9, 32)
+    losses, predictions = core_eval.forward_model(counted, ids, max_tokens=64)
+    assert max(calls) <= 64
+    assert torch.allclose(losses[:, :-1], want[:, :-1], atol=1e-5)
+    assert torch.isnan(losses[:, -1]).all() and predictions.shape == (9, 32)
