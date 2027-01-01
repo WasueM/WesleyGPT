@@ -9,6 +9,8 @@ export WESLEYQWEN_BASE="$HOME/wesleyqwen/base/Qwen3.5-2B" WESLEYQWEN_GEMMA="$HOM
 export WESLEYGPT_RESEARCH="$HOME/research" NANOCHAT_BASE_DIR="$HOME/.cache/nanochat-mine"
 export WESLEYGPT_VISION_CHECKPOINT="$HOME/.cache/nanochat-mine-research/vision/chatsft_checkpoints/d12-vision"
 export WESLEYGPT_AUDIO_CHECKPOINT="$HOME/.cache/nanochat-mine-research/vision+audio/chatsft_checkpoints/d12-joint-e5-once"
+export WESLEYGPT_OWNVIT_CHECKPOINT="$HOME/.cache/nanochat-mine-research/vision+siglip/chatsft_checkpoints/d12-ownvit"
+export WESLEYGPT_OWNVIT_ENCODER="$HOME/.cache/nanochat-mine-research/vision+siglip/siglip_checkpoints/siglip-s16"
 export WESLEYQWEN_API_KEY="$(cat ~/.wesleyqwen-api-key)"
 export WESLEYQWEN_ALLOWED_ORIGINS="https://mangumhub.com,http://localhost:3000"
 mkdir -p ~/wesleyqwen/logs

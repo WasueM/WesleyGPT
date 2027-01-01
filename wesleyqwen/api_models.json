@@ -13,6 +13,19 @@
     "thinking": false
   },
   {
+    "id": "wesleygpt-d12-ownvit",
+    "summary": "Wesley's own d12, with eyes Wesley also trained from scratch",
+    "description": "The d12 that sees, but through Wesley's own image encoder instead of Google's: a small ViT-S/16 trained from scratch on the home GPU, frozen, with a small projector turning each picture into 49 words the d12 reads. Taught once through captions and VQAv2/LLaVA chats, never seeing an example twice. It looks at the picture less well than the SigLIP 2 version (35% vs 40% on short VQAv2 questions), so it guesses often. Runs on the CPU in Wesley's house, so it answers even while the GPU is busy.",
+    "path": "${WESLEYGPT_OWNVIT_CHECKPOINT}",
+    "family": "worker",
+    "command": "env -C ${WESLEYGPT_RESEARCH} .venv/bin/python -m research.run vision+siglip scripts.vision_chat --checkpoint-dir ${WESLEYGPT_OWNVIT_CHECKPOINT} --encoder ${WESLEYGPT_OWNVIT_ENCODER}",
+    "modalities": [
+      "text",
+      "image"
+    ],
+    "thinking": false
+  },
+  {
     "id": "wesleygpt-d12-vision-audio",
     "summary": "Wesley's own d12, from scratch, with eyes and ears",
     "description": "The d12 that sees, taught to hear as well: a frozen Whisper-small encoder listens and a small projector Wesley trained turns every second of sound into 12.5 words the d12 reads. Trained once through images, sound and chat together, never seeing any example twice: audiobooks and People's Speech (transcribing), AudioCaps (describing sounds), and picture conversations. Best at 'transcribe this' (about 5% of words wrong on audiobook clips) and describing pictures; it does not yet answer questions about what was said. Small and often wrong. Runs on the CPU in Wesley's house, so it answers even while the GPU is busy.",
