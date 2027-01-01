@@ -15,7 +15,8 @@ ARM=${1:?which arm: gate, deltanet, mtp or swiglu-set}
 DBS=4  # d12's own: 8.6 of 12 GB
 case $ARM in
   gate)       SWITCHES="--attn-gate"; HOURS=23 ;;
-  deltanet)   SWITCHES="--layer-pattern DDDA"; HOURS=23 ;;
+  # at 4 rows the DeltaNet layers' chunk states passed 12 GB and spilled 5.8 GB into shared memory: 3.8k tok/s, a 115 h run
+  deltanet)   SWITCHES="--layer-pattern DDDA"; DBS=2; HOURS=23 ;;
   # a second 65,536-wide logits tensor beside the first: d12 itself needs 1.9 GB per 2 rows, so 4 rows would pass 12 GB
   mtp)        SWITCHES="--mtp-weight 0.3"; DBS=2; HOURS=26 ;;
   swiglu-set) SWITCHES="--swiglu --zero-centred-norm --rope-fraction 0.25 --n-kv-head 2"; HOURS=21 ;;
