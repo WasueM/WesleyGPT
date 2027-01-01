@@ -2,6 +2,7 @@
 """Chat with the d12 that sees, one JSON line at a time: the home-PC API runs this as a worker.
 
     python -m research.run vision scripts.vision_chat --checkpoint-dir <base>/chatsft_checkpoints/d12-vision
+    python -m research.run vision+siglip scripts.vision_chat --checkpoint-dir <siglip base>/chatsft_checkpoints/d12-ownvit --encoder <siglip base>/siglip_checkpoints/siglip-s16
 
 Each line on stdin is one request:
     {"messages": [{"role": "user", "content": [{"type": "text", "text": "..."}, {"type": "image", "image": "/path.jpg"}]}, ...],
@@ -15,6 +16,7 @@ the way training placed them.
 """
 import argparse
 import json
+import os
 import sys
 
 import torch
@@ -28,15 +30,10 @@ from nanochat.common import compute_init
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--checkpoint-dir", required=True, help="chatsft_checkpoints/<tag>, with projector.pt and vision.json")
 parser.add_argument("--step", type=int, default=-1)
-parser.add_argument("--encoder", default="google/siglip2-base-patch16-224", help="must be the one its features were made with")
+parser.add_argument("--encoder", default="google/siglip2-base-patch16-224", help="must be the one its features were made with: a hub model, or a scripts.siglip_train checkpoint folder (run as vision+siglip)")
 parser.add_argument("--device-type", default="cpu")
 parser.add_argument("--top-k", type=int, default=50)
 args = parser.parse_args()
-
-from transformers import (  # after argparse so --help works without it
-    AutoImageProcessor,
-    SiglipVisionModel,
-)
 
 _, _, _, _, device = compute_init(args.device_type)
 if device.type != "cuda":
@@ -47,17 +44,31 @@ step = find_last_step(args.checkpoint_dir) if args.step < 0 else args.step
 model, tokenizer, _ = build_model(args.checkpoint_dir, step, device, phase="eval")
 eyes = Eyes(model, vision["vision_dim"], vision["grid"]).to(device)
 eyes.load_state_dict(torch.load(f"{args.checkpoint_dir}/projector.pt", map_location=device))
-processor = AutoImageProcessor.from_pretrained(args.encoder)
-encoder = SiglipVisionModel.from_pretrained(args.encoder).to(device).eval()
+if os.path.isdir(args.encoder):  # our own encoder, the same branch vision_features took to make its features
+    import numpy as np
+    from nanochat.siglip import load_image_tower, to_pixels
+    tower = load_image_tower(args.encoder, device)
+
+    def pixels_to_features(images):
+        return tower.patch_features(torch.from_numpy(np.stack([to_pixels(image) for image in images])).to(device)).half()
+else:
+    from transformers import (  # after argparse so --help works without it
+        AutoImageProcessor,
+        SiglipVisionModel,
+    )
+    processor = AutoImageProcessor.from_pretrained(args.encoder)
+    encoder = SiglipVisionModel.from_pretrained(args.encoder).to(device).eval()
+
+    def pixels_to_features(images):
+        pixels = processor(images=images, return_tensors="pt")["pixel_values"].to(device)
+        return encoder(pixel_values=pixels).last_hidden_state.half()  # features were saved as float16
 bos = tokenizer.get_bos_token_id()
 user_start, assistant_end = tokenizer.encode_special("<|user_start|>"), tokenizer.encode_special("<|assistant_end|>")
 
 
 @torch.no_grad()
 def encode(paths):
-    images = [Image.open(path).convert("RGB") for path in paths]
-    pixels = processor(images=images, return_tensors="pt")["pixel_values"].to(device)
-    return encoder(pixel_values=pixels).last_hidden_state.half()  # features were saved as float16
+    return pixels_to_features([Image.open(path).convert("RGB") for path in paths])
 
 
 def prompt_for(messages):
